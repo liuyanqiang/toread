@@ -1,0 +1,21 @@
+[Unit]
+Description=Admin Console Mock API
+After=network.target
+
+[Service]
+Type=simple
+User=admin-console
+Group=admin-console
+WorkingDirectory=/opt/admin-console/backend/current
+Environment=PORT=4010
+Environment=ADMIN_DATA_FILE=/var/lib/admin-console/state.json
+ExecStart=/opt/admin-console/backend/current/admin-console
+StateDirectory=admin-console
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+.workspace-header {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  min-width: 0;
+}
+
+.workspace-header .topbar { position: relative; }
+
+.workspace-tabs {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 28px;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: 190px;
+  height: 32px;
+  overflow: hidden;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.workspace-tab:hover { background: #f5f8f6; }
+.workspace-tab.is-active { color: #176c56; background: #eaf6f0; border-color: #cce5d9; }
+
+.workspace-tab-select, .workspace-tab-close {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 9px;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.workspace-tab-select { gap: 6px; font-size: 12px; }
+.workspace-tab.is-active .workspace-tab-select { font-weight: 650; }
+.workspace-tab-icon { flex: none; }
+.workspace-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-tab-close { flex: none; justify-content: center; padding: 0; width: 25px; font-size: 10px; }
+.workspace-tab-close:hover { background: #dcece3; color: #193228; }
+.workspace-tab button:focus-visible { outline: 2px solid #21836a; outline-offset: -2px; }
+
+@media (max-width: 1020px) {
+  .workspace-tabs { padding-inline: 20px; }
+}
+
+@media (max-width: 760px) {
+  .workspace-tabs { padding-inline: 9px; }
+  .workspace-tab { max-width: 155px; }
+}
