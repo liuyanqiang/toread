@@ -1,21 +1,8 @@
 # 序控管理后台
 
-前端使用 React、Vite 和 Ant Design 5。Go 后端提供本地 Mock API 和角色鉴权。数据库设计使用 MySQL 8。
+React、Go 和 MySQL 8 管理后台，支持独立账号、角色授权、菜单与审计。首位管理员通过部署密钥初始化。通过 HTTPS 登录后可继续创建账号。
 
-## 本地启动
-
-使用 Go 1.24+、Node.js 20.19+（20.x）或 22.12+，在项目根目录运行以下命令。
-
-```bash
-make install
-make dev
-```
-
-打开 [本地管理后台](http://127.0.0.1:5173/)。首次打开会以超级管理员登录并进入管理员列表。点击右上角「本地演示」可切换账号。登录页也支持手动输入账号，演示密码统一为 `Demo1234!`。
-
-- `admin` 可维护管理员、角色、模块、菜单和授权。
-- `ops` 可查看概览和管理员列表，并在自己的权限范围内创建、编辑管理员。
-- `auditor` 可查看概览和操作日志。
+生产部署使用 Docker Compose，见 [部署文档](DEPLOYMENT.md)。
 
 ## 管理和授权
 
@@ -27,29 +14,3 @@ make dev
 4. 在「操作日志」按人员、操作或资源查找变更记录。
 
 新增的菜单路由会出现在有权访问的账号导航中。其页面显示接入占位，便于后续将路由绑定到实际业务组件。
-
-## 项目结构
-
-- `frontend/` 提供后台页面、表单、权限配置与侧栏导航。
-- `backend/` 是 Go HTTP 服务，提供身份会话、资源管理、权限校验、审计和 Mock 数据。默认监听 `127.0.0.1:4010`，页面通过 Vite 代理访问。
-- `database/schema.sql` 提供 MySQL 8.0.16+ DDL，`database/README.md` 说明数据模型和约束。
-
-后台操作会保存到 `backend/.data/state.json`，Go 服务可以直接使用旧版保存的 JSON 和密码摘要。设置 `ADMIN_DATA_FILE` 可以指定数据文件，设置 `PORT` 可以调整 API 端口。服务重启后需重新登录。
-
-仅运行 API 时，在项目根目录执行 `GOTELEMETRY=off go run ./backend`。也可以先执行 `make build-backend`，再直接运行 `./build/admin-console`。
-
-## 构建和部署
-
-```bash
-make package
-```
-
-前端静态包和 Linux Go 服务包生成在 `release/` 下。后端默认打包为 Linux amd64，ARM64 目标机使用 `make package GOARCH=arm64`。解压、部署、升级和回滚步骤见[部署文档](DEPLOYMENT.md)。
-
-在源码目录可构建并预览前端产物。
-
-```bash
-make preview
-```
-
-构建预览地址为 [127.0.0.1:4173](http://127.0.0.1:4173/)。开发和预览都使用本地 JSON，MySQL DDL 供后续接入数据库使用。

@@ -4,11 +4,11 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+
 	"slices"
 	"strings"
 	"time"
@@ -142,106 +142,6 @@ func checkPassword(password, digest string) bool {
 	return err == nil && subtle.ConstantTimeCompare(key, expected) == 1
 }
 
-type store struct {
-	file string
-	data *state
-}
-
-// The HTTP service serializes all reads and transactions for this store.
-func openStore(file string) (*store, error) {
-	raw, err := os.ReadFile(file)
-	if err == nil {
-		var existing state
-		if err := json.Unmarshal(raw, &existing); err != nil {
-			return nil, fmt.Errorf("decode mock data: %w", err)
-		}
-		if existing.Admins == nil || existing.Roles == nil || existing.Modules == nil || existing.Menus == nil || existing.Audit == nil {
-			return nil, errors.New("invalid mock data: expected admins, roles, modules, menus and audit arrays")
-		}
-		return &store{file: file, data: &existing}, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read mock data: %w", err)
-	}
-	initial, err := seedState()
-	if err != nil {
-		return nil, fmt.Errorf("seed mock data: %w", err)
-	}
-	s := &store{file: file, data: initial}
-	if err := s.save(initial); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-func (s *store) transact(update func(*state) error) error {
-	next := s.data.clone()
-	if err := update(next); err != nil {
-		return err
-	}
-	if err := s.save(next); err != nil {
-		return err
-	}
-	s.data = next
-	return nil
-}
-
-func (s *state) clone() *state {
-	next := &state{
-		Admins: slices.Clone(s.Admins), Roles: slices.Clone(s.Roles),
-		Modules: slices.Clone(s.Modules), Menus: slices.Clone(s.Menus), Audit: slices.Clone(s.Audit),
-	}
-	for i := range next.Admins {
-		next.Admins[i].RoleIDs = slices.Clone(next.Admins[i].RoleIDs)
-		next.Admins[i].LastLoginAt = cloneStringPointer(next.Admins[i].LastLoginAt)
-	}
-	for i := range next.Roles {
-		next.Roles[i].PermissionKeys = slices.Clone(next.Roles[i].PermissionKeys)
-	}
-	for i := range next.Menus {
-		next.Menus[i].Actions = slices.Clone(next.Menus[i].Actions)
-		next.Menus[i].ParentID = cloneStringPointer(next.Menus[i].ParentID)
-	}
-	return next
-}
-
-func cloneStringPointer(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
-}
-
-func (s *store) save(data *state) error {
-	dir := filepath.Dir(s.file)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create mock data directory: %w", err)
-	}
-	file, err := os.CreateTemp(dir, ".state-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary mock data file: %w", err)
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(data); err != nil {
-		return fmt.Errorf("encode mock data: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("sync mock data: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close mock data: %w", err)
-	}
-	if err := os.Rename(file.Name(), s.file); err != nil {
-		return fmt.Errorf("replace mock data: %w", err)
-	}
-	return nil
-}
-
 func seedState() (*state, error) {
 	modules := []module{
 		{ID: "module-workspace", Name: "工作台", Code: "workspace", Description: "查看系统概览与近期动态", Icon: "dashboard", Sort: 10},
@@ -279,48 +179,18 @@ func seedState() (*state, error) {
 		{ID: "role-temp", Name: "临时协作", Code: "temporary", Description: "给短期协作账号分配工作台查看权限", PermissionKeys: overview, Status: "disabled"},
 	}
 
-	now := time.Now()
-	ago := func(hours float64) string { return storedTime(now.Add(-time.Duration(hours * float64(time.Hour)))) }
-	accounts := []struct {
-		username, name, mailbox, roleID, status string
-		lastSeen                                float64
-	}{
-		{"admin", "陈予安", "admin", ownerRole, "enabled", 0.1},
-		{"ops", "林知遥", "operations", "role-ops", "enabled", 2.5},
-		{"auditor", "周谨", "audit", "role-audit", "enabled", 25},
-		{"xiaoyu", "梁雨桐", "xiaoyu", "role-support", "enabled", 29},
-		{"ming", "顾明川", "ming", "role-ops", "enabled", 50},
-		{"shulan", "沈舒兰", "shulan", "role-support", "disabled", 165},
-		{"jun", "陆俊", "jun", "role-temp", "disabled", 195},
-		{"yue", "许清越", "yue", "", "enabled", 0},
+	username := strings.ToLower(strings.TrimSpace(os.Getenv("BOOTSTRAP_USERNAME")))
+	password, err := secret("BOOTSTRAP_PASSWORD")
+	if err != nil {
+		return nil, err
 	}
-	admins := make([]admin, 0, len(accounts))
-	for index, account := range accounts {
-		digest, err := passwordHash("Demo1234!")
-		if err != nil {
-			return nil, err
-		}
-		entry := admin{
-			ID: "admin-" + account.username, Username: account.username, Name: account.name,
-			Email: account.mailbox + "@example.com", Status: account.status, RoleIDs: []string{},
-			CreatedAt: ago(float64(900 - index*84)), System: account.roleID == ownerRole, PasswordDigest: digest,
-		}
-		if account.roleID != "" {
-			entry.RoleIDs = append(entry.RoleIDs, account.roleID)
-		}
-		if account.lastSeen != 0 {
-			lastLogin := ago(account.lastSeen)
-			entry.LastLoginAt = &lastLogin
-		}
-		admins = append(admins, entry)
+	if !usernamePattern.MatchString(username) || jsStringLength(password) < 16 || jsStringLength(password) > 128 {
+		return nil, errors.New("first startup requires BOOTSTRAP_USERNAME and a 16–128 character BOOTSTRAP_PASSWORD")
 	}
-
-	audit := []auditEntry{
-		{ID: "audit-demo-0", Actor: "陈予安", Action: "新建", Resource: "管理员", Target: "许清越", Detail: "账号已创建，待分配角色", CreatedAt: ago(1.4)},
-		{ID: "audit-demo-1", Actor: "林知遥", Action: "编辑", Resource: "管理员", Target: "梁雨桐", Detail: "更新联系邮箱", CreatedAt: ago(2.2)},
-		{ID: "audit-demo-2", Actor: "周谨", Action: "登录", Resource: "管理员", Target: "周谨", Detail: "登录管理后台", CreatedAt: ago(25)},
-		{ID: "audit-demo-3", Actor: "陈予安", Action: "配置权限", Resource: "角色", Target: "客服管理员", Detail: "更新角色权限", CreatedAt: ago(27)},
-		{ID: "audit-demo-4", Actor: "陈予安", Action: "停用", Resource: "角色", Target: "临时协作", Detail: "角色已停用", CreatedAt: ago(187)},
+	digest, err := passwordHash(password)
+	if err != nil {
+		return nil, err
 	}
-	return &state{Admins: admins, Roles: roles, Modules: modules, Menus: menus, Audit: audit}, nil
+	owner := admin{ID: newID(), Username: username, Name: username, Status: "enabled", RoleIDs: []string{ownerRole}, System: true, CreatedAt: timestamp(), PasswordDigest: digest}
+	return &state{Admins: []admin{owner}, Roles: roles, Modules: modules, Menus: menus}, nil
 }

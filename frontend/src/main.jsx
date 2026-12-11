@@ -6,13 +6,13 @@ import {
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import {
-  CheckCircleFilled, DownOutlined, CodeOutlined, DoubleLeftOutlined, DoubleRightOutlined,
-  ExperimentOutlined, LeftOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
-  QuestionCircleOutlined, RightOutlined, SwapOutlined, UserOutlined,
+  DownOutlined, DoubleLeftOutlined, DoubleRightOutlined,
+  LeftOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  QuestionCircleOutlined, RightOutlined, UserOutlined,
 } from '@ant-design/icons';
 import 'antd/dist/reset.css';
 import './style.css';
-import { demoAccounts, demoPassword, request } from './api';
+import { request } from './api';
 import { Brand, PageHeading, ResourceIcon, toTree } from './ui';
 import { AdminPage, RolePage } from './pages/People';
 import { CatalogPage } from './pages/Catalog';
@@ -27,7 +27,6 @@ const pages = {
   '/menus': ['menus', CatalogPage],
   '/audit': ['audit', AuditPage],
 };
-const rememberedDemo = 'sequence-admin-demo-started';
 const emptyOptions = { roles: [], modules: [], menus: [] };
 const catalogName = '菜单与模块';
 const emptyTabs = { userId: null, paths: [] };
@@ -139,21 +138,6 @@ function Sidebar({ session, path, navigate, collapsed, setCollapsed, mobileOpen,
   );
 }
 
-function AccountPicker({ active, onSelect, busy }) {
-  return (
-    <div className="account-picker">
-      {demoAccounts.map(account => (
-        <button key={account.username} type="button" className="demo-account" disabled={busy}
-          onClick={() => onSelect(account.username)}>
-          <Avatar shape="square" style={{ background: account.color }}>{account.label[0]}</Avatar>
-          <span><strong>{account.label}</strong><small>{account.description}</small></span>
-          {active === account.username ? <CheckCircleFilled className="demo-selected" /> : <RightOutlined className="demo-arrow" />}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function LoginScreen({ login }) {
   const [busy, setBusy] = useState(false);
   async function submit(values) {
@@ -164,7 +148,7 @@ function LoginScreen({ login }) {
     <div className="login-screen">
       <main className="login-card">
         <Brand />
-        <div className="login-heading"><h1>登录管理后台</h1><p>输入管理员账号，或选择一个演示账号。</p></div>
+        <div className="login-heading"><h1>登录管理后台</h1><p>使用分配给你的账号和密码登录。</p></div>
         <Form layout="vertical" requiredMark={false} onFinish={submit}>
           <Form.Item name="username" label="账号" rules={[{ required: true, message: '请输入账号' }]}>
             <Input prefix={<UserOutlined />} size="large" autoComplete="username" placeholder="管理员账号" />
@@ -174,8 +158,6 @@ function LoginScreen({ login }) {
           </Form.Item>
           <Button size="large" block type="primary" htmlType="submit" loading={busy}>登录</Button>
         </Form>
-        <div className="login-demo-label">演示账号</div>
-        <AccountPicker busy={busy} onSelect={username => submit({ username, password: demoPassword })} />
       </main>
     </div>
   );
@@ -192,9 +174,8 @@ function ConsoleApp() {
   const [loading, setLoading] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [switching, setSwitching] = useState(false);
   const [openTabs, setOpenTabs] = useState(emptyTabs);
 
   const navigate = useCallback((next, replace = false) => {
@@ -215,11 +196,7 @@ function ConsoleApp() {
   const boot = useCallback(async () => {
     setBootError('');
     try {
-      let identity = await request('/api/session');
-      if (!identity.user && !sessionStorage.getItem(rememberedDemo)) {
-        identity = await request('/api/login', 'POST', { username: 'admin', password: demoPassword });
-      }
-      sessionStorage.setItem(rememberedDemo, '1');
+      const identity = await request('/api/session');
       setSession(identity);
       if (identity.user && window.location.pathname === '/') navigate(homeFor(identity), true);
     } catch (error) { setBootError(error.message); }
@@ -269,12 +246,10 @@ function ConsoleApp() {
   async function login(username, password) {
     try {
       const identity = await request('/api/login', 'POST', { username, password });
-      sessionStorage.setItem(rememberedDemo, '1');
       setPageData(null);
       setOpenTabs(emptyTabs);
       setSession(identity);
       setRevision(value => value + 1);
-      setAccountOpen(false);
       navigate(homeFor(identity), true);
       return true;
     } catch (error) {
@@ -330,11 +305,10 @@ function ConsoleApp() {
     });
   const dropdown = {
     items: [
-      { key: 'switch', label: '切换演示账号', icon: <SwapOutlined /> },
-      { type: 'divider' },
+      { key: 'password', label: '修改密码', icon: <LockOutlined /> },
       { key: 'logout', label: '退出登录', icon: <LogoutOutlined /> },
     ],
-    onClick: ({ key }) => key === 'switch' ? setAccountOpen(true) : logout(),
+    onClick: ({ key }) => key === 'password' ? setPasswordOpen(true) : logout(),
   };
 
   function closeTab(key) {
@@ -358,9 +332,6 @@ function ConsoleApp() {
               <Breadcrumb items={breadcrumb} separator={<RightOutlined />} />
             </div>
             <div className="topbar-tools">
-              <Tooltip title="切换演示账号"><button className="local-badge" onClick={() => setAccountOpen(true)} type="button">
-                <i /> 本地演示
-              </button></Tooltip>
               <Tooltip title="使用说明"><Button type="text" className="help-button" icon={<QuestionCircleOutlined />}
                 aria-label="使用说明" onClick={() => setHelpOpen(true)} /></Tooltip>
               <div className="header-divider" />
@@ -398,21 +369,28 @@ function ConsoleApp() {
           </main>
         </div>
       </div>
-      <Modal title="切换演示账号" open={accountOpen} onCancel={() => setAccountOpen(false)} footer={null} width={450}>
-        <p className="modal-description">切换后可以体验对应的菜单和操作权限。</p>
-        <AccountPicker busy={switching} active={session.user.username} onSelect={async username => {
-          if (username === session.user.username) { setAccountOpen(false); return; }
-          setSwitching(true);
-          try { await login(username, demoPassword); } finally { setSwitching(false); }
-        }} />
+      <Modal title="修改密码" open={passwordOpen} onCancel={() => setPasswordOpen(false)} footer={null} destroyOnHidden>
+        <Form layout="vertical" preserve={false} onFinish={async values => {
+          try {
+            await request('/api/password', 'POST', values);
+            setPasswordOpen(false);
+            setPageData(null);
+            setOpenTabs(emptyTabs);
+            setSession({ user: null });
+            navigate('/', true);
+            message.success('密码已更新，请重新登录');
+          } catch (error) { message.error(error.message); }
+        }}>
+          <Form.Item name="current" label="当前密码" rules={[{ required: true }]}><Input.Password autoComplete="current-password" /></Form.Item>
+          <Form.Item name="password" label="新密码" rules={[{ required: true, min: 16, max: 128, message: '请输入 16 至 128 位新密码' }]}><Input.Password autoComplete="new-password" /></Form.Item>
+          <Button type="primary" htmlType="submit">保存并重新登录</Button>
+        </Form>
       </Modal>
       <Modal title="使用说明" open={helpOpen} onCancel={() => setHelpOpen(false)} footer={
         <Button type="primary" onClick={() => setHelpOpen(false)}>知道了</Button>
       }>
         <div className="help-rows">
-          <Space align="start"><ExperimentOutlined /><span>点击「本地演示」切换账号，查看不同角色的菜单和操作范围。</span></Space>
           <Space align="start"><LockOutlined /><span>先在角色页配置权限，再到管理员页分配角色。</span></Space>
-          <Space align="start"><CodeOutlined /><span>演示接口在本机运行，操作会保存在本地 Mock 数据中。</span></Space>
         </div>
       </Modal>
     </div>

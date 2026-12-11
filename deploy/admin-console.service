@@ -1,5 +1,5 @@
 [Unit]
-Description=Admin Console Mock API
+Description=Admin Console API
 After=network.target
 
 [Service]
@@ -8,7 +8,7 @@ User=admin-console
 Group=admin-console
 WorkingDirectory=/opt/admin-console/backend/current
 Environment=PORT=4010
-Environment=ADMIN_DATA_FILE=/var/lib/admin-console/state.json
+EnvironmentFile=/etc/admin-console.env
 ExecStart=/opt/admin-console/backend/current/admin-console
 StateDirectory=admin-console
 StateDirectoryMode=0750
