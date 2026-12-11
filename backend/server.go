@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,11 +15,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -38,17 +39,11 @@ type apiError struct {
 
 func (err *apiError) Error() string { return err.message }
 
-type session struct {
-	userID    string
-	expiresAt time.Time
-}
-
 type application struct {
-	// Keep a request's authorization checks and its state changes under the same lock.
-	mu          sync.Mutex
+	db          *sql.DB
 	store       *store
-	sessions    map[string]session
 	dummyDigest string
+	limiter     *loginLimiter
 }
 
 type response struct {
@@ -73,32 +68,33 @@ func run() error {
 		return fmt.Errorf("PORT must be an integer between 0 and 65535")
 	}
 
-	dataFile := os.Getenv("ADMIN_DATA_FILE")
-	if dataFile == "" {
-		dataFile = filepath.Join("backend", ".data", "state.json")
-	}
-	data, err := openStore(dataFile)
+	db, err := openDatabase()
 	if err != nil {
-		return fmt.Errorf("open mock data: %w", err)
+		return err
 	}
+	defer db.Close()
 	dummyDigest, err := passwordHash(newToken())
 	if err != nil {
 		return fmt.Errorf("initialize password verification: %w", err)
 	}
 
-	app := &application{store: data, sessions: make(map[string]session), dummyDigest: dummyDigest}
+	app := &application{db: db, limiter: newLimiter(), dummyDigest: dummyDigest}
 	server := &http.Server{
-		Handler:           app,
+		Handler:           siteHandler(app),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(number)))
+	host := os.Getenv("LISTEN_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(number)))
 	if err != nil {
 		return err
 	}
-	log.Printf("Mock API http://%s/api", listener.Addr())
+	log.Printf("Listening on %s", listener.Addr())
 
 	shutdown, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -118,7 +114,7 @@ func (app *application) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	input, err := readInput(w, r)
 	if err == nil {
 		var reply response
-		reply, err = app.route(r, input)
+		reply, err = app.handle(r, input)
 		if err == nil {
 			if reply.cookie != nil {
 				http.SetCookie(w, reply.cookie)
@@ -193,7 +189,7 @@ func newToken() string {
 func sessionCookie(token string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name: cookieName, Value: token, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	}
 }
 
@@ -205,28 +201,29 @@ func jsStringLength(value string) int {
 	return size
 }
 
-func (app *application) lookupAccess(data *state, token string) *access {
-	current, exists := app.sessions[token]
-	if !exists {
-		return nil
-	}
-	if current.expiresAt.After(time.Now()) {
-		for _, entry := range data.Admins {
-			if entry.ID == current.userID && entry.Status == "enabled" {
-				return accessFor(data, entry)
-			}
-		}
-	}
-	delete(app.sessions, token)
-	return nil
+func tokenHash(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
 }
 
-func (app *application) revokeSessions(userID string) {
-	for token, current := range app.sessions {
-		if current.userID == userID {
-			delete(app.sessions, token)
+func (app *application) lookupAccess(data *state, token string) (*access, error) {
+	if token == "" {
+		return nil, nil
+	}
+	var userID string
+	err := app.store.tx.QueryRow("SELECT user_id FROM console_session WHERE token_hash=? AND expires_at > UTC_TIMESTAMP()", tokenHash(token)).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range data.Admins {
+		if entry.ID == userID && entry.Status == "enabled" {
+			return accessFor(data, entry), nil
 		}
 	}
+	return nil, nil
 }
 
 func (app *application) login(r *http.Request, input map[string]any) (response, error) {
@@ -261,16 +258,14 @@ func (app *application) login(r *http.Request, input map[string]any) (response, 
 	}
 
 	token := newToken()
-	now := time.Now()
-	delete(app.sessions, tokenOf(r))
-	for existing, current := range app.sessions {
-		if !current.expiresAt.After(now) {
-			delete(app.sessions, existing)
-		}
+	if _, err := app.store.tx.Exec("DELETE FROM console_session WHERE token_hash=? OR expires_at<=UTC_TIMESTAMP()", tokenHash(tokenOf(r))); err != nil {
+		return response{}, err
 	}
 	data = app.store.data
 	entry := data.Admins[index]
-	app.sessions[token] = session{userID: entry.ID, expiresAt: now.Add(sessionLifetime)}
+	if _, err := app.store.tx.Exec("INSERT INTO console_session(token_hash,user_id,expires_at) VALUES(?,?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR))", tokenHash(token), entry.ID); err != nil {
+		return response{}, err
+	}
 	reply := ok(sessionView(data, accessFor(data, entry)))
 	reply.cookie = sessionCookie(token, int(sessionLifetime/time.Second))
 	return reply, nil
@@ -305,8 +300,6 @@ func operationFor(method, resource, id, subresource string) string {
 }
 
 func (app *application) route(r *http.Request, input map[string]any) (response, error) {
-	app.mu.Lock()
-	defer app.mu.Unlock()
 
 	path := r.URL.EscapedPath()
 	method := r.Method
@@ -314,17 +307,25 @@ func (app *application) route(r *http.Request, input map[string]any) (response, 
 		return app.login(r, input)
 	}
 	if path == "/api/logout" && method == http.MethodPost {
-		delete(app.sessions, tokenOf(r))
+		if _, err := app.store.tx.Exec("DELETE FROM console_session WHERE token_hash=?", tokenHash(tokenOf(r))); err != nil {
+			return response{}, err
+		}
 		return response{status: http.StatusNoContent, cookie: sessionCookie("", -1)}, nil
 	}
 
 	data := app.store.data
-	current := app.lookupAccess(data, tokenOf(r))
+	current, err := app.lookupAccess(data, tokenOf(r))
+	if err != nil {
+		return response{}, err
+	}
 	if path == "/api/session" && method == http.MethodGet {
 		return ok(sessionView(data, current)), nil
 	}
 	if current == nil {
 		return response{}, &apiError{status: http.StatusUnauthorized, message: "请先登录管理后台"}
+	}
+	if path == "/api/password" && method == http.MethodPost {
+		return app.changePassword(current.user, input)
 	}
 	if method == http.MethodGet {
 		switch path {
@@ -334,12 +335,19 @@ func (app *application) route(r *http.Request, input map[string]any) (response, 
 			if err := requireKey(current, "dashboard.read"); err != nil {
 				return response{}, err
 			}
+			if current.keys["audit.read"] {
+				data.Audit, err = app.store.audit(8)
+				if err != nil {
+					return response{}, err
+				}
+			}
 			return ok(dashboard(data, current)), nil
 		case "/api/audit":
 			if err := requireKey(current, "audit.read"); err != nil {
 				return response{}, err
 			}
-			return ok(data.Audit), nil
+			entries, err := app.store.audit(1000)
+			return ok(entries), err
 		}
 	}
 
@@ -394,7 +402,9 @@ func (app *application) mutate(current *access, resource, operation, id string, 
 		password, _ := input["password"].(string)
 		if operation == "delete" || (operation == "toggle" && input["status"] == "disabled") ||
 			(operation == "update" && password != "") {
-			app.revokeSessions(id)
+			if _, err := app.store.tx.Exec("DELETE FROM console_session WHERE user_id=?", id); err != nil {
+				return response{}, err
+			}
 		}
 	}
 	switch operation {
@@ -405,4 +415,39 @@ func (app *application) mutate(current *access, resource, operation, id string, 
 	default:
 		return ok(result), nil
 	}
+}
+
+func (app *application) changePassword(user admin, input map[string]any) (response, error) {
+	old, _ := input["current"].(string)
+	next, _ := input["password"].(string)
+	if jsStringLength(old) > 128 || jsStringLength(next) < 16 || jsStringLength(next) > 128 || next == old {
+		return response{}, invalidResource("请输入不同于原密码的 16 至 128 位新密码")
+	}
+	if !app.limiter.allow(map[string]any{"username": user.Username}) {
+		return response{}, &apiError{http.StatusTooManyRequests, "尝试过多，请稍后再试"}
+	}
+	if !checkPassword(old, user.PasswordDigest) {
+		return response{}, resourceForbidden("当前密码错误")
+	}
+	digest, err := passwordHash(next)
+	if err != nil {
+		return response{}, err
+	}
+	err = app.store.transact(func(s *state) error {
+		for i := range s.Admins {
+			if s.Admins[i].ID == user.ID {
+				s.Admins[i].PasswordDigest = digest
+				break
+			}
+		}
+		recordAudit(s, user, "修改密码", "管理员", user.Name, "本人修改登录密码")
+		return nil
+	})
+	if err != nil {
+		return response{}, err
+	}
+	if _, err = app.store.tx.Exec("DELETE FROM console_session WHERE user_id=?", user.ID); err != nil {
+		return response{}, err
+	}
+	return response{status: http.StatusNoContent, cookie: sessionCookie("", -1)}, nil
 }

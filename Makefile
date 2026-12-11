@@ -8,7 +8,7 @@ export GOTELEMETRY := off
 help:
 	@printf '%s\n' \
 		'make install           安装前端依赖并下载 Go 模块' \
-		'make dev               启动前端和 Go Mock API' \
+		'make dev               启动前端和 Go API' \
 		'make preview           构建并预览前端发布产物' \
 		'make build             构建前端和本机 Go 后端' \
 		'make build-frontend    构建到 frontend/dist/' \
