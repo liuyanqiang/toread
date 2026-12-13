@@ -10,7 +10,11 @@ import (
 	"strings"
 )
 
-var resourceNames = map[string]string{"admins": "管理员", "roles": "角色", "modules": "模块", "menus": "菜单"}
+var resourceNames = map[string]string{
+	"admins": "管理员", "roles": "角色", "modules": "模块", "menus": "菜单",
+	"projects": "项目", "services": "服务",
+	"entries": "项目资源", "dictionaries": "字典类型", "dictionary-items": "字典项",
+}
 
 var (
 	resourceCodePattern = regexp.MustCompile("^[a-z][a-z0-9_-]{1,47}$")
@@ -148,6 +152,9 @@ func assignedPermissionKeys(s *state, a *access, value any) ([]string, error) {
 	}
 	catalog := permissionCatalog(s)
 	for _, key := range keys {
+		if ownerOnlyPermission(key) {
+			return nil, resourceForbidden("资源凭据仅限超级管理员，无法授权给其他角色")
+		}
 		permission, exists := catalog[key]
 		if !exists {
 			return nil, invalidResource("权限不存在：" + key)
@@ -163,7 +170,7 @@ func assignedPermissionKeys(s *state, a *access, value any) ([]string, error) {
 }
 
 type resourceRecord interface {
-	admin | role | module | menu
+	admin | role | module | menu | project | service | entry | dictionary | dictionaryItem
 }
 
 type resourceInfo struct {
@@ -181,6 +188,16 @@ func recordInfo(item any) resourceInfo {
 		return resourceInfo{item.ID, item.Name, item.Status, item.System}
 	case menu:
 		return resourceInfo{item.ID, item.Name, item.Status, item.System}
+	case project:
+		return resourceInfo{item.ID, item.Name, item.Status, false}
+	case service:
+		return resourceInfo{item.ID, item.Name, item.Status, false}
+	case entry:
+		return resourceInfo{item.ID, item.Name, item.Status, false}
+	case dictionary:
+		return resourceInfo{item.ID, item.Name, item.Status, false}
+	case dictionaryItem:
+		return resourceInfo{item.ID, item.Name, item.Status, false}
 	default:
 		panic("unknown record type")
 	}
@@ -494,8 +511,16 @@ func listResource(s *state, a *access, resource string) any {
 		return items
 	case "modules":
 		return resourceSlice(s.Modules)
-	default:
+	case "menus":
 		return resourceSlice(s.Menus)
+	case "projects", "services":
+		return projectList(s, a)
+	case "entries":
+		return entryList(s)
+	case "dictionaries":
+		return listDictionaries(s)
+	default:
+		panic("unknown resource list")
 	}
 }
 
@@ -521,6 +546,20 @@ type resourceMutation struct {
 	access                  *access
 	resource, operation, id string
 	input                   map[string]any
+}
+
+func (m resourceMutation) mutationStatus(previous string) (string, error) {
+	switch m.operation {
+	case "create":
+		return parseResourceStatus(fieldOr(m.input, "status", "enabled"))
+	case "toggle":
+		return parseResourceStatus(m.input["status"])
+	default:
+		if status, present := m.input["status"]; present && status != previous {
+			return "", invalidResource("请使用启用与停用操作修改状态")
+		}
+		return previous, nil
+	}
 }
 
 func (m resourceMutation) checkTarget(item any) error {
@@ -562,6 +601,30 @@ func (m resourceMutation) checkDelete(item any) error {
 		}
 		if hasResourceGrants(m.state, menuGrantKeys(item)) {
 			return resourceConflict("请先从角色中移除该菜单的授权")
+		}
+	case project:
+		if slices.ContainsFunc(m.state.Services, func(v service) bool { return v.ProjectID == item.ID }) ||
+			slices.ContainsFunc(m.state.Entries, func(e entry) bool { return e.ProjectID == item.ID }) {
+			return resourceConflict("项目下还有服务或资源，请先处理关联记录")
+		}
+	case service:
+		if slices.ContainsFunc(m.state.Entries, func(e entry) bool { return e.ServiceID == item.ID }) {
+			return resourceConflict("服务下还有资源，请先迁移或删除关联资源")
+		}
+	case entry:
+		if item.CredentialCiphertext != "" {
+			return resourceConflict("请先清除已保存的凭据，再删除资源")
+		}
+	case dictionary:
+		if isEntryDictionary(item.Code) {
+			return resourceConflict("项目资源依赖该字典类型，如不再使用请改为停用")
+		}
+		if slices.ContainsFunc(m.state.DictionaryItems, func(child dictionaryItem) bool { return child.DictionaryID == item.ID }) {
+			return resourceConflict("该字典类型下还有字典项，请先删除字典项")
+		}
+	case dictionaryItem:
+		if isEntryOptionUsed(m.state, item) {
+			return resourceConflict("项目资源正在使用该字典项，请先调整关联资源或改为停用")
 		}
 	}
 	return nil
@@ -725,6 +788,16 @@ func mutateResource(s *state, a *access, resource, operation, id string, input m
 		return mutateCollection(mutation, &s.Modules, mutation.module)
 	case "menus":
 		return mutateCollection(mutation, &s.Menus, mutation.menu)
+	case "projects":
+		return mutateCollection(mutation, &s.Projects, mutation.project)
+	case "services":
+		return mutateCollection(mutation, &s.Services, mutation.service)
+	case "entries":
+		return mutateCollection(mutation, &s.Entries, mutation.entry)
+	case "dictionaries":
+		return mutateCollection(mutation, &s.Dictionaries, mutation.dictionary)
+	case "dictionary-items":
+		return mutateCollection(mutation, &s.DictionaryItems, mutation.dictionaryItem)
 	default:
 		return nil, &apiError{status: http.StatusNotFound, message: "接口不存在"}
 	}

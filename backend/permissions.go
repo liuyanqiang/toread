@@ -30,6 +30,12 @@ func menuKey(item menu) string {
 	return item.Code + ".read"
 }
 
+func hasBuiltinMenu(s *state, moduleID, code string) bool {
+	return slices.ContainsFunc(s.Menus, func(item menu) bool {
+		return item.System && item.ModuleID == moduleID && item.ID == "menu-"+code && item.Code == code
+	})
+}
+
 func actionKey(item menu, code string) string {
 	return item.Code + "." + code
 }
@@ -108,6 +114,10 @@ func containsPermissions(keys map[string]bool, required []string) bool {
 	return true
 }
 
+func ownerOnlyPermission(key string) bool {
+	return key == "entries.credential_view" || key == "entries.credential_edit"
+}
+
 func accessFor(s *state, user admin) *access {
 	result := &access{user: user, keys: make(map[string]bool)}
 	assigned := make(map[string]bool)
@@ -127,7 +137,7 @@ func accessFor(s *state, user admin) *access {
 		if entry.module.Status != "enabled" || (entry.menu != nil && !activeMenu(entry.menu, byID)) {
 			continue
 		}
-		if result.owner || assigned[key] && containsPermissions(assigned, entry.requires) {
+		if result.owner || !ownerOnlyPermission(key) && assigned[key] && containsPermissions(assigned, entry.requires) {
 			result.keys[key] = true
 		}
 	}

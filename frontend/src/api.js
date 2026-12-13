@@ -1,11 +1,3 @@
-export const demoPassword = 'Demo1234!';
-
-export const demoAccounts = [
-  { username: 'admin', label: '超级管理员', description: '管理全部模块和权限', color: '#197e65' },
-  { username: 'ops', label: '运营管理员', description: '查看并按授权管理账号', color: '#426fbd' },
-  { username: 'auditor', label: '审计员', description: '查看概览和操作日志', color: '#9361b2' },
-];
-
 export async function request(path, method = 'GET', body) {
   const response = await fetch(path, {
     method,

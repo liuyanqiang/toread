@@ -3,12 +3,13 @@
 GOARCH ?= amd64
 export GOTELEMETRY := off
 
-.PHONY: help install dev preview build build-frontend build-backend package package-frontend package-backend
+.PHONY: help install db-init dev preview build build-frontend build-backend package package-frontend package-backend
 
 help:
 	@printf '%s\n' \
 		'make install           安装前端依赖并下载 Go 模块' \
-		'make dev               启动前端和 Go Mock API' \
+		'make db-init           初始化 MySQL 表和管理员账号' \
+		'make dev               启动前端和 Go API' \
 		'make preview           构建并预览前端发布产物' \
 		'make build             构建前端和本机 Go 后端' \
 		'make build-frontend    构建到 frontend/dist/' \
@@ -20,6 +21,9 @@ help:
 install:
 	npm ci --include=dev --no-audit --no-fund
 	go mod download
+
+db-init:
+	go run ./backend -init-db
 
 dev:
 	npm run dev
@@ -77,7 +81,7 @@ package-backend: | release
 		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" go build -trimpath -buildvcs=false -o "$$staging/admin-console" ./backend; \
 		chmod 755 "$$staging/admin-console"; \
 		COPYFILE_DISABLE=1 tar -czf "$$staging/backend.tar.gz" -C "$$staging" admin-console -C "$$PWD" \
-			database/schema.sql database/README.md deploy/nginx.conf deploy/admin-console.service DEPLOYMENT.md; \
+			database/schema.sql database/migrations database/README.md deploy/nginx.conf deploy/admin-console.service DEPLOYMENT.md; \
 		chmod 644 "$$staging/backend.tar.gz"; \
 		mv -f "$$staging/backend.tar.gz" "$$archive"; \
 		printf '已生成 %s\n' "$$archive"

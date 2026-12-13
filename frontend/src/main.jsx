@@ -1,38 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Alert, App as AntApp, Avatar, Breadcrumb, Button, ConfigProvider, Dropdown, Empty, Form, Input,
+  Alert, App as AntApp, Button, ConfigProvider, Dropdown, Empty, Form, Input,
   Modal, Result, Skeleton, Space, Tooltip, theme,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import {
-  CheckCircleFilled, DownOutlined, CodeOutlined, DoubleLeftOutlined, DoubleRightOutlined,
-  ExperimentOutlined, LeftOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
-  QuestionCircleOutlined, RightOutlined, SwapOutlined, UserOutlined,
+  DownOutlined, FullscreenExitOutlined, FullscreenOutlined, SearchOutlined,
+  LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  QuestionCircleOutlined, RightOutlined, UserOutlined,
 } from '@ant-design/icons';
 import 'antd/dist/reset.css';
 import './style.css';
-import { demoAccounts, demoPassword, request } from './api';
-import { Brand, PageHeading, ResourceIcon, toTree } from './ui';
+import QuickFind, { shortcut } from './QuickFind';
+import { request } from './api';
+import { PasswordDialog } from './PasswordDialog';
+import { ProjectPage, ServicePage } from './pages/Projects';
+import { Brand, PageHeading, ResourceIcon, isLoginLogPlan, toTree } from './ui';
 import { AdminPage, RolePage } from './pages/People';
 import { CatalogPage } from './pages/Catalog';
+import { DictionaryPage } from './pages/Dictionaries';
+import { EntryPage } from './pages/Entries';
 import { AuditPage, OverviewPage } from './pages/Overview';
+import { LoginLogPlan } from './pages/Governance';
 import { WorkspaceTabs, workspacePanelId, workspaceTabId } from './WorkspaceTabs';
+import { PageMemory, viewKey } from './PageMemory';
 
 const pages = {
   '/dashboard': ['dashboard', OverviewPage],
+  '/projects': ['projects', ProjectPage],
+  '/services': ['services', ServicePage],
+  '/entries': ['entries', EntryPage],
+  '/dictionaries': ['dictionaries', DictionaryPage],
   '/admins': ['admins', AdminPage],
   '/roles': ['roles', RolePage],
   '/modules': ['modules', CatalogPage],
   '/menus': ['menus', CatalogPage],
   '/audit': ['audit', AuditPage],
 };
-const rememberedDemo = 'sequence-admin-demo-started';
+const currentLocation = () => window.location.pathname + window.location.search;
+const menuPath = location => location?.split('?')[0];
 const emptyOptions = { roles: [], modules: [], menus: [] };
 const catalogName = '菜单与模块';
 const emptyTabs = { userId: null, paths: [] };
 
-function tabKey(path) {
+function tabKey(location) {
+  const path = menuPath(location);
   return path === '/modules' ? '/menus' : path;
 }
 
@@ -40,13 +53,13 @@ function reconcileTabPaths(paths, currentPath, availableMenus) {
   const authorized = new Map();
   for (const path of paths) {
     const key = tabKey(path);
-    if (availableMenus.has(path)) authorized.set(key, path);
+    if (availableMenus.has(menuPath(path))) authorized.set(key, path);
     else if (key === '/menus') {
       const fallback = availableMenus.has('/menus') ? '/menus' : '/modules';
       if (availableMenus.has(fallback)) authorized.set(key, fallback);
     }
   }
-  if (currentPath && availableMenus.has(currentPath)) authorized.set(tabKey(currentPath), currentPath);
+  if (currentPath && availableMenus.has(menuPath(currentPath))) authorized.set(tabKey(currentPath), currentPath);
   return [...authorized.values()];
 }
 
@@ -81,18 +94,21 @@ function NavigationItem({ item, depth, collapsed, path, navigate }) {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = Boolean(item.children?.length);
   const clickable = item.accessible && item.path;
+  const planned = isLoginLogPlan(item);
+  const label = planned ? item.name + '（待上线）' : item.name;
 
   return (
     <div className="nav-node">
       <div className="nav-item-row" style={{ '--nav-depth': depth }}>
-        <Tooltip title={collapsed ? item.name : undefined} placement="right">
+        <Tooltip title={collapsed ? label : undefined} placement="right">
           <button type="button" className={`nav-item ${current ? 'is-current' : ''}`}
             aria-current={current ? 'page' : undefined}
-            aria-label={item.name}
+            aria-label={label}
             aria-expanded={!clickable && hasChildren ? expanded : undefined}
             onClick={() => clickable ? navigate(current ? path : item.path) : setExpanded(value => !value)}>
             <ResourceIcon icon={item.icon} path={item.path} fallback={hasChildren ? 'folder' : 'file'} />
             {!collapsed && <span className="nav-item-name">{item.name}</span>}
+            {!collapsed && planned && <span className="nav-planned">待上线</span>}
             {!collapsed && !clickable && hasChildren && (expanded ? <DownOutlined className="nav-caret" /> : <RightOutlined className="nav-caret" />)}
           </button>
         </Tooltip>
@@ -110,46 +126,111 @@ function NavigationItem({ item, depth, collapsed, path, navigate }) {
   );
 }
 
-function Sidebar({ session, path, navigate, collapsed, setCollapsed, mobileOpen, closeMobile }) {
+function NavigationGroup({ module, userId, path, navigate, compact }) {
+  const panelId = React.useId();
+  const preference = `toread:nav:${userId}:${module.id}`;
+  const [folded, setFolded] = useState(() => {
+    try { return localStorage.getItem(preference) === 'folded'; }
+    catch { return false; }
+  });
+  const active = module.menus.some(menu => menu.accessible && menu.path === path);
+  const previousPath = React.useRef(path);
+  const open = compact || !folded;
+
+  // Reveal the destination of a tab or history change, but allow folding the current group.
+  useEffect(() => {
+    if (active && previousPath.current !== path) setFolded(false);
+    previousPath.current = path;
+  }, [active, path]);
+
+  useEffect(() => {
+    try {
+      if (folded) localStorage.setItem(preference, 'folded');
+      else localStorage.removeItem(preference);
+    } catch { /* Keep the in-memory preference when browser storage is unavailable. */ }
+  }, [folded, preference]);
+
+  return (
+    <section className={`nav-group${active ? ' is-active' : ''}`} aria-label={module.name}>
+      {!compact && (
+        <button type="button" className="nav-group-title" aria-expanded={open} aria-controls={panelId}
+          onClick={() => setFolded(value => !value)}>
+          <span title={module.name}>{module.name}</span>
+          <RightOutlined className="nav-group-caret" aria-hidden="true" />
+        </button>
+      )}
+      <div id={panelId} className={`nav-group-panel${open ? ' is-open' : ''}`} inert={open ? undefined : ''}>
+        <div className="nav-group-items">
+          {toTree(sidebarMenus(module.menus)).map(item => (
+            <NavigationItem key={item.id} item={item} depth={0} collapsed={compact} path={path} navigate={navigate} />
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Sidebar({ session, path, navigate, collapsed, mobileOpen, closeMobile, dropdown }) {
+  const compact = collapsed && !mobileOpen;
+  const nav = React.useRef(null);
+  React.useLayoutEffect(() => {
+    // The governance section may be below the fold when opening a tab or a direct link.
+    nav.current.querySelector('.nav-group-panel.is-open [aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+  }, [path, compact, mobileOpen]);
   return (
     <>
       {mobileOpen && <button type="button" className="sidebar-overlay" onClick={closeMobile} aria-label="关闭导航" />}
-      <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''} ${mobileOpen ? 'is-mobile-open' : ''}`}>
-        <div className="sidebar-brand"><Brand compact={collapsed && !mobileOpen} /></div>
-        <nav aria-label="主导航" className="sidebar-nav">
+      <aside className={`sidebar ${compact ? 'is-collapsed' : ''} ${mobileOpen ? 'is-mobile-open' : ''}`}>
+        <div className="sidebar-brand"><Brand compact={compact} /></div>
+        <nav ref={nav} aria-label="主导航" className="sidebar-nav">
           {session.navigation.map(module => (
-            <section className="nav-group" key={module.id} aria-label={module.name}>
-              <div className="nav-group-title">{module.name}</div>
-              {toTree(sidebarMenus(module.menus)).map(item => (
-                <NavigationItem key={item.id} item={item} depth={0} collapsed={collapsed && !mobileOpen} path={path} navigate={navigate} />
-              ))}
-            </section>
+            <NavigationGroup key={module.id} module={module} userId={session.user.id}
+              compact={compact} path={path} navigate={navigate} />
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <button type="button" className="sidebar-toggle" aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-            onClick={() => setCollapsed(value => !value)}>
-            {collapsed ? <DoubleRightOutlined /> : <DoubleLeftOutlined />}
-            {!collapsed && <span>收起侧栏</span>}
-          </button>
-          <button type="button" className="sidebar-mobile-close" onClick={closeMobile}><LeftOutlined /> 关闭导航</button>
+          <Dropdown menu={dropdown} trigger={['click']} placement={compact ? 'topLeft' : 'top'}>
+            <button type="button" className="profile-button" aria-label="账号菜单" title={compact ? '账号菜单' : undefined}>
+              {compact ? '账号' : <>
+                <span className="profile-text">
+                  <strong className="cell-title">{session.user.name}</strong>
+                  <small className="hint-text">{session.user.roleNames?.join('、') || '未分配角色'}</small>
+                </span>
+                <DownOutlined className="profile-caret" />
+              </>}
+            </button>
+          </Dropdown>
         </div>
       </aside>
     </>
   );
 }
 
-function AccountPicker({ active, onSelect, busy }) {
+function HeaderTools({ showSearch, help }) {
+  const [full, setFull] = useState(Boolean(document.fullscreenElement));
+  useEffect(() => {
+    const update = () => setFull(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  const { message } = AntApp.useApp();
+  async function toggleFullscreen() {
+    try {
+      if (full) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { message.warning('当前浏览器无法切换全屏'); }
+  }
   return (
-    <div className="account-picker">
-      {demoAccounts.map(account => (
-        <button key={account.username} type="button" className="demo-account" disabled={busy}
-          onClick={() => onSelect(account.username)}>
-          <Avatar shape="square" style={{ background: account.color }}>{account.label[0]}</Avatar>
-          <span><strong>{account.label}</strong><small>{account.description}</small></span>
-          {active === account.username ? <CheckCircleFilled className="demo-selected" /> : <RightOutlined className="demo-arrow" />}
-        </button>
-      ))}
+    <div className="topbar-tools">
+      <button className="search-launch" type="button" aria-label="快速查找" onClick={showSearch}>
+        <SearchOutlined /><span>快速查找</span><kbd>{shortcut}</kbd>
+      </button>
+      {document.fullscreenEnabled && <Tooltip title={full ? '退出全屏' : '全屏'}>
+        <Button type="text" className="full-button" icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+          aria-label={full ? '退出全屏' : '全屏'} onClick={toggleFullscreen} />
+      </Tooltip>}
+      <Tooltip title="使用说明"><Button type="text" className="help-button" icon={<QuestionCircleOutlined />}
+        aria-label="使用说明" onClick={help} /></Tooltip>
     </div>
   );
 }
@@ -162,20 +243,21 @@ function LoginScreen({ login }) {
   }
   return (
     <div className="login-screen">
-      <main className="login-card">
+      <div className="login-illustration" aria-hidden="true" />
+      <main className="login-panel">
         <Brand />
-        <div className="login-heading"><h1>登录管理后台</h1><p>输入管理员账号，或选择一个演示账号。</p></div>
-        <Form layout="vertical" requiredMark={false} onFinish={submit}>
-          <Form.Item name="username" label="账号" rules={[{ required: true, message: '请输入账号' }]}>
-            <Input prefix={<UserOutlined />} size="large" autoComplete="username" placeholder="管理员账号" />
-          </Form.Item>
-          <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
-            <Input.Password prefix={<LockOutlined />} size="large" autoComplete="current-password" placeholder="管理员密码" />
-          </Form.Item>
-          <Button size="large" block type="primary" htmlType="submit" loading={busy}>登录</Button>
-        </Form>
-        <div className="login-demo-label">演示账号</div>
-        <AccountPicker busy={busy} onSelect={username => submit({ username, password: demoPassword })} />
+        <div className="login-card">
+          <div className="login-heading"><h1>管理员登录</h1><p>请输入账号和密码，登录探路后台。</p></div>
+          <Form layout="vertical" requiredMark={false} onFinish={submit}>
+            <Form.Item name="username" label="账号" rules={[{ required: true, message: '请输入账号' }]}>
+              <Input size="large" autoComplete="username" placeholder="请输入账号" />
+            </Form.Item>
+            <Form.Item name="password" label="密码" rules={[{ required: true, message: '请输入密码' }]}>
+              <Input.Password size="large" autoComplete="current-password" placeholder="请输入密码" />
+            </Form.Item>
+            <Button size="large" block type="primary" htmlType="submit" loading={busy}>登录</Button>
+          </Form>
+        </div>
       </main>
     </div>
   );
@@ -185,41 +267,50 @@ function ConsoleApp() {
   const { message } = AntApp.useApp();
   const [session, setSession] = useState(null);
   const [bootError, setBootError] = useState('');
-  const [path, setPath] = useState(window.location.pathname);
+  const [location, setLocation] = useState(currentLocation);
+  const path = menuPath(location);
+  const search = location.slice(path.length);
   const [revision, setRevision] = useState(0);
   const [pageData, setPageData] = useState(null);
   const [pageError, setPageError] = useState('');
   const [loading, setLoading] = useState(true);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('toread:sidebar') === 'compact'; } catch { return false; }
+  });
+  const [finding, setFinding] = useState(false);
+  function toggleSidebar() {
+    if (window.matchMedia('(max-width: 760px)').matches) return setMobileOpen(value => !value);
+    try { localStorage.setItem('toread:sidebar', collapsed ? 'open' : 'compact'); } catch { /* optional preference */ }
+    setCollapsed(!collapsed);
+  }
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [switching, setSwitching] = useState(false);
   const [openTabs, setOpenTabs] = useState(emptyTabs);
+  const currentUserId = session?.user?.id;
+  const [views] = useState(() => new Map());
+  useEffect(() => () => views.clear(), [views, currentUserId]);
 
-  const navigate = useCallback((next, replace = false) => {
-    if (window.location.pathname !== next) {
+  const navigate = useCallback((next, replace = false, initialView) => {
+    if (currentLocation() !== next) {
+      if (initialView) views.set(viewKey(next), initialView);
       if (replace) window.history.replaceState(null, '', next);
       else window.history.pushState(null, '', next);
     }
-    setPath(next);
+    setLocation(currentLocation());
     setMobileOpen(false);
-  }, []);
+  }, [views]);
 
   const homeFor = useCallback(identity => {
     const available = (identity.navigation || []).flatMap(module => sidebarMenus(module.menus))
       .filter(menu => menu.accessible && menu.path);
-    return available.find(menu => menu.path === '/admins')?.path || available[0]?.path || '/';
+    return available.find(menu => menu.path === '/projects')?.path || available[0]?.path || '/';
   }, []);
 
   const boot = useCallback(async () => {
     setBootError('');
     try {
-      let identity = await request('/api/session');
-      if (!identity.user && !sessionStorage.getItem(rememberedDemo)) {
-        identity = await request('/api/login', 'POST', { username: 'admin', password: demoPassword });
-      }
-      sessionStorage.setItem(rememberedDemo, '1');
+      const identity = await request('/api/session');
       setSession(identity);
       if (identity.user && window.location.pathname === '/') navigate(homeFor(identity), true);
     } catch (error) { setBootError(error.message); }
@@ -227,16 +318,41 @@ function ConsoleApp() {
 
   useEffect(() => { boot(); }, [boot]);
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname);
+    const previous = window.history.scrollRestoration;
+    window.history.scrollRestoration = 'manual';
+    const onPop = () => {
+      setMobileOpen(false);
+      setFinding(false);
+      setHelpOpen(false);
+      setLocation(currentLocation());
+    };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    return () => {
+      window.history.scrollRestoration = previous;
+      window.removeEventListener('popstate', onPop);
+    };
   }, []);
 
   const selectedModule = session?.navigation?.find(module => module.menus.some(menu => menu.path === path));
   const selectedMenu = selectedModule?.menus.find(menu => menu.path === path && menu.accessible);
-  const [endpoint, Page] = selectedMenu ? pages[path] || [] : [];
-  const currentUserId = session?.user?.id;
-  const currentTabPath = selectedMenu?.path;
+  const [endpoint, Page] = selectedMenu?.system ? pages[path] || [] : [];
+  const loginLogPlan = isLoginLogPlan(selectedMenu);
+  useEffect(() => {
+    if (!currentUserId) return;
+    function listen(event) {
+      if (event.key === 'Escape') setMobileOpen(false);
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        if (!finding && [...document.querySelectorAll('.ant-modal-wrap, .ant-drawer-open')]
+          .some(panel => panel.getClientRects().length)) return;
+        event.preventDefault();
+        setFinding(value => !value);
+        setMobileOpen(false);
+      }
+    }
+    window.addEventListener('keydown', listen);
+    return () => window.removeEventListener('keydown', listen);
+  }, [currentUserId, finding]);
+  const currentTabPath = selectedMenu && location;
   const activeTabKey = tabKey(currentTabPath);
   const navigation = session?.navigation;
   const availableMenus = useMemo(() => new Map((navigation || []).flatMap(module => module.menus)
@@ -244,13 +360,16 @@ function ConsoleApp() {
 
   useEffect(() => {
     if (!currentUserId) return;
+    for (const key of views.keys()) {
+      if (!availableMenus.has(menuPath(key))) views.delete(key);
+    }
     setOpenTabs(previous => {
       const paths = reconcileTabPaths(previous.userId === currentUserId ? previous.paths : [], currentTabPath, availableMenus);
       if (previous.userId === currentUserId && paths.length === previous.paths.length
         && paths.every((path, index) => path === previous.paths[index])) return previous;
       return { userId: currentUserId, paths };
     });
-  }, [currentUserId, currentTabPath, availableMenus]);
+  }, [currentUserId, currentTabPath, availableMenus, views]);
 
   useEffect(() => {
     if (!endpoint || !currentUserId) return;
@@ -269,13 +388,12 @@ function ConsoleApp() {
   async function login(username, password) {
     try {
       const identity = await request('/api/login', 'POST', { username, password });
-      sessionStorage.setItem(rememberedDemo, '1');
       setPageData(null);
       setOpenTabs(emptyTabs);
       setSession(identity);
       setRevision(value => value + 1);
-      setAccountOpen(false);
-      navigate(homeFor(identity), true);
+      const allowed = identity.navigation.some(group => group.menus.some(item => item.accessible && item.path === path));
+      if (!allowed) navigate(homeFor(identity), true);
       return true;
     } catch (error) {
       message.error(error.message);
@@ -283,13 +401,20 @@ function ConsoleApp() {
     }
   }
 
+  function clearSession() {
+    setFinding(false);
+    setPasswordOpen(false);
+    setHelpOpen(false);
+    setSession({ user: null });
+    setPageData(null);
+    setOpenTabs(emptyTabs);
+    navigate('/', true);
+  }
+
   async function logout() {
     try {
       await request('/api/logout', 'POST');
-      setSession({ user: null });
-      setPageData(null);
-      setOpenTabs(emptyTabs);
-      navigate('/', true);
+      clearSession();
       message.success('已退出登录');
     } catch (error) { message.error(error.message); }
   }
@@ -314,67 +439,52 @@ function ConsoleApp() {
   }
 
   const can = key => Boolean(session?.permissionKeys?.includes(key));
-  if (bootError) return <main className="startup"><Result status="error" title="连接本地 API 失败"
+  if (bootError) return <main className="startup"><Result status="error" title="连接服务失败"
     subTitle={bootError} extra={<Button type="primary" onClick={boot}>重试</Button>} /></main>;
   if (!session) return <main className="startup"><Skeleton active paragraph={{ rows: 3 }} /></main>;
   if (!session.user) return <LoginScreen login={login} />;
 
   const samePage = pageData?.endpoint === endpoint && pageData?.currentUserId === currentUserId;
   const heading = Page === CatalogPage ? catalogName : selectedMenu?.name || '管理后台';
-  const breadcrumb = [{ title: '管理后台' }, ...(selectedModule ? [{ title: selectedModule.name }] : []), { title: heading }];
   const tabs = reconcileTabPaths(openTabs.userId === currentUserId ? openTabs.paths : [], currentTabPath, availableMenus)
     .map(path => {
       const key = tabKey(path);
-      const menu = availableMenus.get(path);
+      const menu = availableMenus.get(menuPath(path));
       return { key, path, label: key === '/menus' ? catalogName : menu.name, icon: key === '/menus' ? 'menu' : menu.icon };
     });
   const dropdown = {
     items: [
-      { key: 'switch', label: '切换演示账号', icon: <SwapOutlined /> },
+      { key: 'password', label: '修改密码', icon: <LockOutlined /> },
       { type: 'divider' },
       { key: 'logout', label: '退出登录', icon: <LogoutOutlined /> },
     ],
-    onClick: ({ key }) => key === 'switch' ? setAccountOpen(true) : logout(),
+    onClick: ({ key }) => key === 'password' ? setPasswordOpen(true) : logout(),
   };
 
   function closeTab(key) {
     if (tabs.length < 2) return;
     const index = tabs.findIndex(tab => tab.key === key);
     if (index < 0) return;
+    for (const saved of views.keys()) {
+      if (tabKey(saved) === key) views.delete(saved);
+    }
     setOpenTabs({ userId: currentUserId, paths: tabs.filter(tab => tab.key !== key).map(tab => tab.path) });
     if (activeTabKey === key) navigate((tabs[index + 1] || tabs[index - 1]).path, true);
   }
 
   return (
     <div className="console-layout">
-      <Sidebar session={session} path={path} navigate={navigate} collapsed={collapsed} setCollapsed={setCollapsed}
+      <Sidebar session={session} path={path} navigate={navigate} collapsed={collapsed} dropdown={dropdown}
         mobileOpen={mobileOpen} closeMobile={() => setMobileOpen(false)} />
       <div className="workspace">
-        <div className="workspace-header">
-          <header className="topbar">
-            <div className="topbar-left">
-              <Button type="text" className="mobile-nav-button" icon={mobileOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-                aria-label="切换导航" onClick={() => setMobileOpen(value => !value)} />
-              <Breadcrumb items={breadcrumb} separator={<RightOutlined />} />
-            </div>
-            <div className="topbar-tools">
-              <Tooltip title="切换演示账号"><button className="local-badge" onClick={() => setAccountOpen(true)} type="button">
-                <i /> 本地演示
-              </button></Tooltip>
-              <Tooltip title="使用说明"><Button type="text" className="help-button" icon={<QuestionCircleOutlined />}
-                aria-label="使用说明" onClick={() => setHelpOpen(true)} /></Tooltip>
-              <div className="header-divider" />
-              <Dropdown menu={dropdown} trigger={['click']} placement="bottomRight">
-                <button type="button" className="profile-button" aria-label="账号菜单">
-                  <Avatar className="header-avatar" size={33}>{session.user.name[0]}</Avatar>
-                  <span className="profile-text"><strong>{session.user.name}</strong><small>{session.user.roleNames?.join('、') || '未分配角色'}</small></span>
-                  <DownOutlined className="profile-caret" />
-                </button>
-              </Dropdown>
-            </div>
-          </header>
+        <header className="workspace-header">
+          <Button type="text" className="sidebar-toggle" onClick={toggleSidebar}
+            aria-label={collapsed ? '展开侧栏' : '收起侧栏'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} />
+          <Button type="text" className="mobile-nav-button" onClick={toggleSidebar}
+            aria-label="切换导航" icon={<MenuUnfoldOutlined />} />
           <WorkspaceTabs tabs={tabs} activeKey={activeTabKey} select={navigate} close={closeTab} />
-        </div>
+          <HeaderTools showSearch={() => setFinding(true)} help={() => setHelpOpen(true)} />
+        </header>
         <div id={workspacePanelId} role={activeTabKey ? 'tabpanel' : undefined}
           aria-labelledby={activeTabKey ? workspaceTabId(activeTabKey) : undefined}>
           <main className="content" aria-busy={Boolean(Page && loading)}>
@@ -384,7 +494,8 @@ function ConsoleApp() {
               <Result status="403" title="无法访问此页面" subTitle="该页面不存在或当前账号没有访问权限。"
                 extra={<Button type="primary" onClick={() => navigate(homeFor(session))}>返回工作台</Button>} />
             ))}
-            {selectedMenu && !Page && (
+            {loginLogPlan && <LoginLogPlan title={heading} canViewAudit={availableMenus.has('/audit')} navigate={navigate} />}
+            {selectedMenu && !Page && !loginLogPlan && (
               <>
                 <PageHeading title={heading} description={`所属模块 · ${selectedModule.name}`} />
                 <div className="surface empty-page"><Empty description="菜单已分配，等待接入业务页面" /></div>
@@ -392,27 +503,31 @@ function ConsoleApp() {
             )}
             {Page && pageError && <Alert type="error" showIcon message={pageError}
               action={<Button size="small" onClick={refresh}>重试</Button>} className="page-alert" />}
-            {Page && samePage && <Page key={`${path}:${currentUserId}`} data={pageData.data} options={pageData.options || emptyOptions} resource={endpoint}
-              session={session} can={can} mutate={mutate} refresh={refresh} navigate={navigate} loading={loading} />}
+            {Page && samePage && (
+              <PageMemory key={`${location}:${currentUserId}`} views={views} location={location}>
+                <Page search={search} data={pageData.data} options={pageData.options || emptyOptions} resource={endpoint}
+                  session={session} can={can} mutate={mutate} refresh={refresh} navigate={navigate} loading={loading} />
+              </PageMemory>
+            )}
             {Page && !samePage && !pageError && <div className="surface loading-page"><Skeleton active paragraph={{ rows: 8 }} /></div>}
           </main>
         </div>
       </div>
-      <Modal title="切换演示账号" open={accountOpen} onCancel={() => setAccountOpen(false)} footer={null} width={450}>
-        <p className="modal-description">切换后可以体验对应的菜单和操作权限。</p>
-        <AccountPicker busy={switching} active={session.user.username} onSelect={async username => {
-          if (username === session.user.username) { setAccountOpen(false); return; }
-          setSwitching(true);
-          try { await login(username, demoPassword); } finally { setSwitching(false); }
-        }} />
-      </Modal>
+      {finding && <QuickFind menus={availableMenus} can={can} navigate={navigate} close={() => setFinding(false)} />}
+      {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} onChanged={() => {
+        clearSession();
+        message.success('密码已更新，请重新登录');
+      }} />}
       <Modal title="使用说明" open={helpOpen} onCancel={() => setHelpOpen(false)} footer={
         <Button type="primary" onClick={() => setHelpOpen(false)}>知道了</Button>
       }>
         <div className="help-rows">
-          <Space align="start"><ExperimentOutlined /><span>点击「本地演示」切换账号，查看不同角色的菜单和操作范围。</span></Space>
+          <Space align="start"><SearchOutlined /><span>按 {shortcut} 可搜索页面、服务、资源名称或库名，使用方向键选择后按回车打开。</span></Space>
+          <Space align="start"><DownOutlined /><span>点击左侧分组标题可收起或展开菜单。切换顶部选项卡时会自动展开对应分组。</span></Space>
+          <Space align="start"><ResourceIcon icon="project" /><span>在「项目列表」创建项目，进入项目添加服务，再在服务详情管理各环境的资源。</span></Space>
           <Space align="start"><LockOutlined /><span>先在角色页配置权限，再到管理员页分配角色。</span></Space>
-          <Space align="start"><CodeOutlined /><span>演示接口在本机运行，操作会保存在本地 Mock 数据中。</span></Space>
+          <Space align="start"><ResourceIcon icon="folder" /><span>在「项目资源」检索服务和对接人。可选的环境、资源类型和数据库类型在「数据字典」中维护。</span></Space>
+          <Space align="start"><UserOutlined /><span>首次登录后，请在侧栏底部的账号菜单中修改初始密码。</span></Space>
         </div>
       </Modal>
     </div>
@@ -422,15 +537,28 @@ function ConsoleApp() {
 const uiTheme = {
   algorithm: theme.defaultAlgorithm,
   token: {
-    colorPrimary: '#177c64', colorInfo: '#177c64', colorSuccess: '#177c64',
-    colorText: '#192721', colorTextSecondary: '#5b6a63', colorBorder: '#dfe6e2',
-    borderRadius: 7, fontSize: 14, controlHeight: 35,
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
+    colorPrimary: '#24262c', colorInfo: '#536886', colorSuccess: '#218664', colorError: '#c23831',
+    colorText: '#202126', colorTextSecondary: '#626773', colorTextPlaceholder: '#737785',
+    colorTextTertiary: '#767a83', colorBorder: '#dfe0e5', colorBorderSecondary: '#e7e8eb',
+    colorBgLayout: '#f7f8f9', colorSplit: '#e9eaed', colorLink: '#343b49', colorLinkHover: '#c74328',
+    colorBgMask: 'rgba(18,22,33,0.32)', colorFillAlter: '#f8f8fa', colorFillSecondary: '#f3f4f6',
+    borderRadius: 7, borderRadiusLG: 10, borderRadiusSM: 5, fontSize: 14, controlHeight: 35,
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+    boxShadowSecondary: '0 8px 32px rgba(21,24,34,.1), 0 2px 6px rgba(21,24,34,.055)',
   },
   components: {
-    Button: { primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none', fontWeight: 550 },
-    Table: { headerBg: '#f8faf9', headerColor: '#57665e', borderColor: '#eaf0ed', cellPaddingBlock: 14 },
-    Modal: { titleFontSize: 18 },
+    Button: {
+      primaryShadow: '0 1px 2px #12141c12', defaultShadow: '0 1px 2px #12141c07',
+      dangerShadow: 'none', fontWeight: 500, paddingInline: 14, contentFontSize: 13,
+      defaultHoverBg: '#fafafb', defaultHoverColor: '#202126', defaultHoverBorderColor: '#bfc2ca',
+    },
+    Table: { headerBg: '#f8f9fa', headerColor: '#666b76', headerSplitColor: 'transparent', borderColor: '#ecedf0',
+      rowHoverBg: '#fafbfc', cellPaddingBlock: 13, cellPaddingBlockMD: 13, cellPaddingInlineMD: 16, cellFontSize: 13, cellFontSizeMD: 13 },
+    Input: { activeShadow: '0 0 0 3px #282d3910', activeBorderColor: '#9ea3ad', hoverBorderColor: '#b9bdc5' },
+    Select: { optionSelectedBg: '#f1f2f5', optionActiveBg: '#f7f8fa', activeBorderColor: '#9ea3ad', hoverBorderColor: '#b9bdc5' },
+    Modal: { titleFontSize: 18, contentPadding: 24 },
+    Form: { itemMarginBottom: 18, labelFontSize: 13, verticalLabelPadding: '0 0 6px' },
+    Drawer: { footerPaddingBlock: 16 },
   },
 };
 

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -13,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,7 +29,14 @@ const (
 	maxInputBytes   = 64 * 1024
 )
 
-var resourceRoute = regexp.MustCompile(`^/api/(admins|roles|modules|menus)(?:/([a-zA-Z0-9_-]+)(?:/([a-z]+))?)?$`)
+var resourceRoute = regexp.MustCompile(`^/api/(admins|roles|modules|menus|projects|services|entries|dictionaries|dictionary-items)(?:/([a-zA-Z0-9_-]+)(?:/([a-z]+))?)?$`)
+
+var builtinResourceModules = map[string]string{
+	"projects":     "module-projects",
+	"services":     "module-projects",
+	"entries":      "module-projects",
+	"dictionaries": "module-iam",
+}
 
 type apiError struct {
 	status  int
@@ -64,6 +71,9 @@ func main() {
 }
 
 func run() error {
+	initDB := flag.Bool("init-db", false, "initialize MySQL tables and the first administrator once")
+	schema := flag.String("schema", "database/schema.sql", "schema path for -init-db")
+	flag.Parse()
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "4010"
@@ -73,13 +83,16 @@ func run() error {
 		return fmt.Errorf("PORT must be an integer between 0 and 65535")
 	}
 
-	dataFile := os.Getenv("ADMIN_DATA_FILE")
-	if dataFile == "" {
-		dataFile = filepath.Join("backend", ".data", "state.json")
-	}
-	data, err := openStore(dataFile)
+	data, err := openConfiguredStore(*initDB, *schema)
 	if err != nil {
-		return fmt.Errorf("open mock data: %w", err)
+		return fmt.Errorf("open data store: %w", err)
+	}
+	if data.db != nil {
+		defer data.db.Close()
+		log.Printf("MySQL ready: %d projects, %d services, %d resources", len(data.data.Projects), len(data.data.Services), len(data.data.Entries))
+	}
+	if *initDB {
+		return nil
 	}
 	dummyDigest, err := passwordHash(newToken())
 	if err != nil {
@@ -98,7 +111,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log.Printf("Mock API http://%s/api", listener.Addr())
+	log.Printf("API http://%s/api", listener.Addr())
 
 	shutdown, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -283,8 +296,25 @@ func requireKey(current *access, key string) error {
 	return nil
 }
 
+func requireResourceKey(data *state, current *access, resource, operation string) error {
+	if resource == "dictionary-items" {
+		resource, operation = "dictionaries", "item_"+operation
+	}
+	// Older stores may have a custom menu with the same code as a new built-in menu.
+	if moduleID := builtinResourceModules[resource]; moduleID != "" && !hasBuiltinMenu(data, moduleID, resource) {
+		if resource != "entries" || !hasBuiltinMenu(data, "module-workspace", resource) {
+			return resourceForbidden("你没有执行此操作的权限")
+		}
+	}
+	return requireKey(current, resource+"."+operation)
+}
+
 func operationFor(method, resource, id, subresource string) string {
 	switch {
+	case method == http.MethodGet && id == "" && resource != "dictionary-items":
+		return "read"
+	case method == http.MethodGet && resource == "dictionaries" && subresource == "options":
+		return "read"
 	case id == "" && method == http.MethodPost:
 		return "create"
 	case id == "":
@@ -310,6 +340,11 @@ func (app *application) route(r *http.Request, input map[string]any) (response, 
 
 	path := r.URL.EscapedPath()
 	method := r.Method
+	if app.store.db != nil {
+		if err := app.store.refreshMySQL(r.Context()); err != nil {
+			return response{}, err
+		}
+	}
 	if path == "/api/login" && method == http.MethodPost {
 		return app.login(r, input)
 	}
@@ -325,6 +360,9 @@ func (app *application) route(r *http.Request, input map[string]any) (response, 
 	}
 	if current == nil {
 		return response{}, &apiError{status: http.StatusUnauthorized, message: "请先登录管理后台"}
+	}
+	if path == "/api/account/password" && method == http.MethodPost {
+		return app.changePassword(current, input)
 	}
 	if method == http.MethodGet {
 		switch path {
@@ -346,18 +384,25 @@ func (app *application) route(r *http.Request, input map[string]any) (response, 
 	route := resourceRoute.FindStringSubmatch(path)
 	if len(route) > 0 {
 		resource, id, subresource := route[1], route[2], route[3]
-		if id == "" && method == http.MethodGet {
-			if err := requireKey(current, resource+".read"); err != nil {
-				return response{}, err
-			}
-			return ok(listResource(data, current, resource)), nil
+		if resource == "entries" && subresource == "credentials" && method == http.MethodPost {
+			return app.resourceCredentials(r, current, id, input)
 		}
 		operation := operationFor(method, resource, id, subresource)
 		if operation != "" {
-			if err := requireKey(current, resource+"."+operation); err != nil {
+			if err := requireResourceKey(data, current, resource, operation); err != nil {
 				return response{}, err
 			}
-			return app.mutate(current, resource, operation, id, input)
+			if operation != "read" {
+				return app.mutate(current, resource, operation, id, input)
+			}
+			if subresource == "options" {
+				options, err := dictionaryOptions(data, id)
+				if err != nil {
+					return response{}, err
+				}
+				return ok(options), nil
+			}
+			return ok(listResource(data, current, resource)), nil
 		}
 	}
 	return response{}, &apiError{status: http.StatusNotFound, message: "接口不存在"}

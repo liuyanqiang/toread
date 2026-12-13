@@ -1,0 +1,22 @@
+.governance-plan { overflow: hidden; }
+.governance-plan h2 {
+  margin: 0; padding: 12px 20px; font-size: 14px; font-weight: 600; line-height: 22px;
+  background: var(--soft);
+}
+.governance-plan dl, .governance-plan dd { margin: 0; }
+.governance-plan dl > div {
+  display: grid; grid-template-columns: minmax(158px, 21%) 1fr; gap: 16px; align-items: center;
+  padding: 20px; border-top: 1px solid var(--line);
+}
+.governance-plan dt { display: flex; align-items: center; gap: 11px; }
+.governance-plan dt .line-icon { color: var(--muted); font-size: 18px; }
+.governance-plan .table-footer { padding: 10px 20px; }
+.governance-plan .list-action { padding-inline: 0; }
+.governance-plan .list-action .anticon { font-size: 12px; }
+@media (max-width: 760px) {
+  .governance-plan h2 { padding-inline: 16px; }
+  .governance-plan dl > div { grid-template-columns: 1fr; gap: 5px; padding: 16px; }
+  .governance-plan dd { margin-left: 29px; }
+  .governance-plan .table-footer { padding: 13px 16px 9px; gap: 4px; }
+  .governance-plan .list-action { min-height: 40px; }
+}

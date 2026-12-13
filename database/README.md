@@ -1,23 +1,54 @@
-# MySQL 表结构
+# MySQL 数据库
 
-`schema.sql` 适用于 MySQL 8.0.16 及以上版本，使用 InnoDB 和 `utf8mb4`。可以把脚本导入一个空数据库。本地 Demo 使用 Mock 存储，启动时无需部署 MySQL。
+运行环境使用 MySQL 8.0.16+、InnoDB 和 `utf8mb4`。将应用部署至独立数据库。开发、预览、生产各自使用独立的数据库和账号，避免互相写入。
 
-```bash
-mysql -u root -p admin_console < database/schema.sql
-```
+## 连接配置
 
-## 数据关系
+后端读取 `ADMIN_DB_CONFIG` 指定的文件，默认从工作目录读取 `backend/.env.local`。每行使用 `键=值`，直接填写原值，省略引号和 `export`。空行和以 `#` 开头的行会被忽略。文件权限设为 `0600`，归运行后端的账号所有。连接配置只供后端读取，不要放入前端目录或提交到 Git。
 
-- `admin_user` 保存管理员资料、账号状态和密码哈希。`admin_user_role` 允许一个管理员拥有多个角色。
-- `admin_role` 保存角色定义，`admin_role_permission` 记录角色的授权。`is_super_admin` 标识唯一的超级管理员角色。管理员、角色、模块和菜单的 `is_system` 字段标识受保护的内置记录。
-- `admin_module` 用于侧栏分组。`admin_menu` 保存模块内的菜单树，空 `parent_id` 表示根节点，空 `route_path` 表示目录节点。
-- `admin_permission` 保存三种权限。模块访问权使用 `<模块编码>.access`，菜单访问权使用 `<菜单编码>.read`，菜单操作使用 `<菜单编码>.<操作编码>`，例如 `users.edit`。前端控件和后端 API 共用权限编码。
-- `admin_audit_log` 保存关键操作、目标和操作者快照。删除管理员时保留审计历史。
+| 键 | 用途 |
+| --- | --- |
+| `MYSQL_DATABASE` | 已创建的数据库名，必填 |
+| `MYSQL_USER`、`MYSQL_PASSWORD` | 数据库用户名和密码，用户名必填 |
+| `MYSQL_HOST`、`MYSQL_PORT` | 默认 `127.0.0.1`、`3306` |
+| `MYSQL_SOCKET` | 可选，指定本机 Unix 套接字路径时优先使用该路径 |
 
-## 鉴权与写入约束
+## 初始化和升级
 
-1. 每次请求根据当前账号、角色和资源状态计算权限。普通账号取全部启用角色的权限并集。可访问菜单需要模块访问权和菜单访问权，写操作还需要对应的操作权限。
-2. 菜单分支的上级菜单停用时，整条分支都停止提供访问。只给子菜单授权时，其未授权的祖先在导航里仅作目录展示，祖先页面仍按自身权限校验。
-3. 创建模块或菜单时一并创建对应的访问权限。增改菜单时检查父级属于同一模块，并在事务内验证祖先链，防止循环。外键会拒绝跨模块关联。
-4. 更新角色或授权时，服务端验证操作者的管理权限及可分配权限。本地 Demo 固定内置超级管理员账号。接入 MySQL 后若开放超级管理员交接，由超级管理员发起，并在同一事务内校验操作后仍有至少一个启用的超级管理员。
-5. 删除菜单或模块前，先处理关联的下级资源和角色授权。删除分配给管理员的角色时，先解除账号关联。审计明细只记录业务字段及变更摘要，密码、哈希和会话凭据均不写入审计明细。
+1. 创建空库。初始化账号需要库内的 `CREATE`、`REFERENCES` 和读写权限，日常运行只需 `SELECT`、`INSERT`、`UPDATE`、`DELETE`。
+2. 首次初始化时仅向初始化进程提供环境变量 `ADMIN_INITIAL_PASSWORD`。在源码根目录运行 `make db-init`，或在发布包目录运行 `./admin-console -init-db -schema ./database/schema.sql`。安全输入步骤见[部署指南](../DEPLOYMENT.md)。
+3. 初始化命令执行 `schema.sql`，随后在同一事务中写入 `admin`、超级管理员角色、系统菜单和权限、必要字典以及 `admin_store` 中的版本记录。项目、服务、资源和审计表初始为空。单独执行建表脚本无法创建登录账号。
+
+已初始化的库重复执行命令会保留现有账号、密码和业务数据。若已存在业务记录却缺少初始化标记，程序会停止初始化，请先核对连接目标及备份。不要手工补标记或清空表。MySQL 的建表语句会单独提交，`CREATE TABLE IF NOT EXISTS` 不会升级已存在的表结构。旧版 JSON 和旧版数字主键表结构不能直接使用，程序不会导入旧 JSON。升级前先备份数据库并核对版本兼容性。
+
+已有 `admin_project_entry` 的 MySQL 库应在停止写入和完成备份后，按下表顺序执行迁移，再启动新 API。使用具备 `ALTER` 及相应读写权限的迁移账号。新库用本版初始化命令即已包含这些变更。详见[部署指南](../DEPLOYMENT.md#升级已有项目资源表)。
+
+| 顺序 | 变更 |
+| --- | --- |
+| [001](migrations/001_project_entry_application_id.sql) | 补齐应用标识 `application_id`。 |
+| [002](migrations/002_database_credentials.sql) | 增加 `credential_ciphertext`，为内置项目资源菜单补充查看和管理凭据的操作，不向普通角色授予权限。 |
+| [003](migrations/003_application_resources.sql) | 增加模型名称 `model_names` 和连接命令 `connection_command`。 |
+| [004](migrations/004_resource_options.sql) | 补齐资源和数据库类型选项，清理未引用且未修改的旧内置开发、预发布环境。保留有引用和自定义的选项。 |
+| [005](migrations/005_governance_menus.sql) | 补齐早期系统治理预览菜单及各自的查看权限。保留操作日志和普通角色原有授权。跳过标识、路径、同级名称或权限编码冲突的菜单。 |
+| [006](migrations/006_trim_governance.sql) | 保留操作日志和登录日志。仅撤下 005 引入且未自定义、未授权、无子菜单和额外操作的四个占位菜单。 |
+
+环境字典只需保留通用、测试和生产。若迁移后还有旧环境，请先逐项核对资源归属并在后台改到实际环境，再停用或删除不需要的选项。脚本不会自动改动资源的环境。
+
+## 数据关系和约束
+
+- `admin_project` 保存项目。项目名称和标识全局唯一。`admin_service` 保存项目下的服务，名称和标识在项目内唯一。创建后项目标识、服务标识和服务所属项目固定。
+- `admin_project_entry` 通过 `project_id` 关联项目。`service_id` 为空表示项目共用，否则复合外键保证服务属于该项目。环境值 `shared`、`test`、`prod` 对应通用、测试、生产。数据库连接命令由后端生成，须与密码分开。
+- 每个部署应用单独登记为 `k8s` 类型。应用名称写入 `name`，部署平台的应用 ID 写入 `application_id`，控制台地址写入 `url`。`ai_application`、`security_audit` 也支持填写非保密的 `application_id` 和 `model_names`。这些字段均为可检索的普通资料。
+- `admin_dictionary` 和 `admin_dictionary_item` 保存字典类型和选项。资源的类型、环境、数据库引擎分别引用 `resource_type`、`environment`、`database_engine` 的选项 ID。停用选项保留历史关联，正在使用的选项不能删除。
+- `admin_user` 保存登录账号和加盐密码哈希，`admin_user_role` 关联账号与角色。`admin_role` 中的 `is_super_admin` 标识唯一的超级管理员角色，`admin_role_permission` 记录普通角色的授权。
+- `admin_module`、`admin_menu` 和 `admin_permission` 分别保存模块、菜单树和权限。访问页面需要模块访问权和菜单查看权，写入还需对应的操作权限，例如 `projects.access`、`services.read`、`services.update`。停用上级菜单会同时阻止访问其下级页面。
+- `admin_audit_log` 记录操作者名称、操作、目标和变更摘要。删除账号后保留审计历史。登录时间和审计时间以 UTC 写入。
+- `admin_store.revision` 用于检查并发写入。业务变更、审计追加和版本递增在同一事务内提交。遇到版本冲突时刷新后重试。请通过 API 修改数据，直接改表会绕过权限、审计和缓存刷新。
+
+## 凭据存储和恢复
+
+数据库、AI 应用和安全审核资源各可保存一组凭据。后端用 AES-256-GCM、随机 nonce 和资源 ID 绑定的附加认证数据加密账号及密码或密钥，版本标记为 `v1:`。`credential_ciphertext` 为空表示未保存。资源查询只返回 `hasCredentials` 状态，凭据操作的审计记录不包含明文。不要把密文复制到其他资源或重写已加密资源的 ID。
+
+凭据接口为 `POST /api/entries/{id}/credentials`。超级管理员需从本机访问、具备资源读取权限并验证当前登录密码。查看对应 `entries.credential_view`，保存和清除对应 `entries.credential_edit`。普通角色无法通过分配这些操作获得凭据访问权。数据库连接配置文件、管理员登录密码和资源加密密钥各自独立。
+
+后端读取 `ADMIN_CREDENTIAL_KEY_FILE` 指定的普通文件，默认路径为运行账号的 `~/.config/toread/credential.key`。使用单行标准 Base64 编码的 32 字节随机密钥，权限为 `0400` 或 `0600`。密钥不可放进 MySQL、源码或发布包。恢复时需要数据库快照和对应的独立密钥备份。具体流程见[部署指南](../DEPLOYMENT.md#备份现有-mysql-版本)。

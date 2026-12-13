@@ -1,6 +1,9 @@
 node_modules/
 frontend/dist/
 backend/.data/
+.env
+.env.*
+!.env.example
 build/
 release/
 .DS_Store
