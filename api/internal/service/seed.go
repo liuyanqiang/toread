@@ -67,7 +67,7 @@ const systemDescription = "管理后台账号、角色、菜单权限和数据�
 func entryActions() []domain.MenuAction {
 	return []domain.MenuAction{
 		{Code: "create", Name: "新建"}, {Code: "update", Name: "编辑"}, {Code: "toggle", Name: "启用与停用"}, {Code: "delete", Name: "删除"},
-		{Code: "credential_view", Name: "查看资源凭据（仅超管）"}, {Code: "credential_edit", Name: "管理资源凭据（仅超管）"},
+		{Code: "credential_view", Name: "查看资源凭据（管理员和超管）"}, {Code: "credential_edit", Name: "管理资源凭据（仅超管）"},
 	}
 }
 

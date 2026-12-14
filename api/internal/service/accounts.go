@@ -42,7 +42,7 @@ func assignedPermissionKeys(s *domain.State, a *Access, value any) ([]string, er
 	catalog := permissionCatalog(s)
 	for _, key := range keys {
 		if credentialPermission(key) {
-			return nil, resourceForbidden("资源凭据仅限超级管理员，无法授权给其他角色")
+			return nil, resourceForbidden("凭据权限由管理员角色决定，不能单独分配")
 		}
 		permission, exists := catalog[key]
 		if !exists {
@@ -162,5 +162,9 @@ func (m resourceMutation) role(next domain.Role) (domain.Role, error) {
 		next.PermissionKeys, err = assignedPermissionKeys(m.state, m.access, m.input["permissionKeys"])
 		return next, err
 	}
-	return updateRoleDetails(m.state, next, m.input)
+	next, err = updateRoleDetails(m.state, next, m.input)
+	if err == nil && next.Code == GeneralAdminCode && !m.access.owner {
+		return next, resourceForbidden("仅超级管理员可管理该管理员角色")
+	}
+	return next, err
 }

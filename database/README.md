@@ -50,6 +50,7 @@ credentials:
 | [004](migrations/004_resource_options.sql) | 补齐资源和数据库类型选项，清理未引用且未修改的旧内置开发、预发布环境。保留有引用和自定义的选项。 |
 | [005](migrations/005_governance_menus.sql) | 补齐早期系统治理预览菜单及各自的查看权限。保留操作日志和普通角色原有授权。跳过标识、路径、同级名称或权限编码冲突的菜单。 |
 | [006](migrations/006_trim_governance.sql) | 保留操作日志和登录日志。仅撤下 005 引入且未自定义、未授权、无子菜单和额外操作的四个占位菜单。 |
+| [007](migrations/007_credential_view_label.sql) | 更新内置的查看凭据操作名称。保留已有角色关联与密文。 |
 
 资源环境字典只需保留通用、测试和生产。该字典不参与 API 启动环境选择。若迁移后还有旧环境，请先逐项核对资源归属并在后台改到实际环境，再停用或删除不需要的选项。脚本不会自动改动资源的环境。
 
@@ -68,6 +69,6 @@ credentials:
 
 数据库、AI 应用和安全审核资源各可保存一组凭据。后端用 AES-256-GCM、随机 nonce 和资源 ID 绑定的附加认证数据加密账号及密码或密钥，版本标记为 `v1:`。`credential_ciphertext` 为空表示未保存。资源查询只返回 `hasCredentials` 状态，凭据操作的审计记录不包含明文。不要把密文复制到其他资源或重写已加密资源的 ID。
 
-凭据接口为 `POST /api/entries/{id}/credentials`。超级管理员需从本机访问、具备资源读取权限并验证当前登录密码。查看对应 `entries.credential_view`，保存和清除对应 `entries.credential_edit`。普通角色无法通过分配这些操作获得凭据访问权。数据库连接配置文件、管理员登录密码和资源加密密钥各自独立。
+凭据接口为 `POST /api/entries/{id}/credentials`。本机已登录的超级管理员和启用的 `general_admin` 管理员具备项目资源读取权限时，自动获得 `entries.credential_view`，提交 `{"operation":"reveal"}` 即可查看。只有超级管理员具备 `entries.credential_edit`，保存和清除仍需验证当前登录密码。两项都不允许通过角色权限表单单独转授。升级前应核对 `general_admin` 的成员和访问范围。
 
 后端启动时只从 YAML 配置文件读取 `credentials.key`。密钥非空时，编码、长度或配置文件权限有误会导致启动失败。修改配置后请重启后端。构建目录含真实配置，配置副本权限为 `0600`。请勿将密钥写进 MySQL、提交到 Git 或公开构建目录。恢复时需要数据库快照和包含原密钥的配置备份。具体流程见[部署指南](../DEPLOYMENT.md#单独备份和恢复后端配置)。

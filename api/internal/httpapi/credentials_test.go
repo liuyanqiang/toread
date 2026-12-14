@@ -105,7 +105,10 @@ func (f *credentialFixture) call(t *testing.T, user, method, path string, input 
 
 func (f *credentialFixture) op(t *testing.T, user, operation string, status int, modify ...func(*http.Request)) {
 	t.Helper()
-	body := map[string]any{"operation": operation, "currentPassword": f.login}
+	body := map[string]any{"operation": operation}
+	if operation != "reveal" {
+		body["currentPassword"] = f.login
+	}
 	if operation == "save" {
 		body["account"] = f.account
 		body["password"] = f.password
@@ -136,8 +139,10 @@ func TestDatabaseCredentialPermissions(t *testing.T) {
 		f.op(t, "viewer", op, 403)
 		f.op(t, "editor", op, 403)
 		f.op(t, "reader", op, 403)
-		f.call(t, "owner", "POST", credentialRoute, map[string]any{"operation": op, "currentPassword": security.NewToken()}, 403)
-		f.call(t, "owner", "POST", credentialRoute, map[string]any{"operation": op}, 403)
+		if op != "reveal" {
+			f.call(t, "owner", "POST", credentialRoute, map[string]any{"operation": op, "currentPassword": security.NewToken()}, 403)
+			f.call(t, "owner", "POST", credentialRoute, map[string]any{"operation": op}, 403)
+		}
 	}
 	f.op(t, "viewer", "clear", 403)
 	f.op(t, "editor", "reveal", 403)
@@ -164,6 +169,67 @@ func TestDatabaseCredentialPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.checkRedacted(t, string(raw))
+}
+
+func TestAdministratorCredentialRead(t *testing.T) {
+	for _, kind := range []string{"database", "ai_application", "security_audit"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCredentialFixture(t)
+			s := f.store.data
+			s.Entries[0].Kind = kind
+			s.Roles = append(s.Roles, domain.Role{
+				ID: "general", Code: service.GeneralAdminCode, Status: "enabled",
+				PermissionKeys: []string{"projects.access", "entries.read"},
+			})
+			s.Admins = append(s.Admins, domain.Admin{ID: "operator", Status: "enabled", Name: "操作员", RoleIDs: []string{"general"}})
+			f.app.sessions["operator"] = session{userID: "operator", expiresAt: time.Now().Add(time.Hour)}
+			f.op(t, "owner", "save", 204)
+			f.op(t, "owner", "reveal", 200)
+			session := f.call(t, "operator", "GET", "/api/session", nil, 200)
+			if !strings.Contains(session, "entries.credential_view") || strings.Contains(session, "entries.credential_edit") {
+				t.Fatal("administrator must have view-only access to credentials")
+			}
+			f.op(t, "operator", "reveal", 200)
+			f.op(t, "operator", "save", 403)
+			f.op(t, "operator", "clear", 403)
+			f.op(t, "operator", "reveal", 403, func(r *http.Request) { r.RemoteAddr = "192.0.2.4:4010" })
+			f.call(t, "operator", "GET", "/api/entries", nil, 200)
+			s = f.store.data
+			if len(s.Audit) != 3 || s.Audit[0].Actor != "操作员" {
+				t.Fatal("credential read must be audited exactly once")
+			}
+			general := &s.Roles[len(s.Roles)-1]
+			general.Status = "disabled"
+			f.op(t, "operator", "reveal", 403)
+			general.Status, general.PermissionKeys = "enabled", []string{"projects.access"}
+			f.op(t, "operator", "reveal", 403)
+			general.Code, general.Name = "other", "管理员"
+			general.PermissionKeys = []string{"projects.access", "entries.read", "entries.credential_view"}
+			f.op(t, "operator", "reveal", 403)
+		})
+	}
+}
+
+func TestAdministratorCredentialRoleIsReserved(t *testing.T) {
+	f := newCredentialFixture(t)
+	s := f.store.data
+	for i, r := range s.Roles {
+		if r.ID == "reader" {
+			s.Roles[i].PermissionKeys = []string{"iam.access", "roles.read", "roles.create", "roles.grant",
+				"admins.read", "admins.assign", "admins.update", "projects.access", "entries.read"}
+		}
+	}
+	f.call(t, "reader", "POST", "/api/roles", map[string]any{"code": service.GeneralAdminCode, "name": "管理员"}, 403)
+	s.Roles = append(s.Roles, domain.Role{ID: "general", Code: service.GeneralAdminCode, Status: "enabled", PermissionKeys: []string{"projects.access", "entries.read"}})
+	s.Admins = append(s.Admins, domain.Admin{ID: "operator", Status: "enabled", RoleIDs: []string{"general"}})
+	f.call(t, "reader", "PUT", "/api/admins/viewer/roles", map[string]any{"roleIds": []string{"general"}}, 403)
+	f.call(t, "reader", "PUT", "/api/admins/operator", map[string]any{"password": security.NewToken()}, 403)
+	f.call(t, "reader", "PUT", "/api/roles/general/permissions", map[string]any{"permissionKeys": []string{}}, 403)
+	f.call(t, "owner", "PUT", "/api/admins/viewer/roles", map[string]any{"roleIds": []string{"general"}}, 200)
+	f.op(t, "owner", "save", 204)
+	f.op(t, "viewer", "reveal", 200)
+	f.call(t, "owner", "PUT", "/api/admins/viewer/roles", map[string]any{"roleIds": []string{"reader"}}, 200)
+	f.op(t, "viewer", "reveal", 403)
 }
 
 func TestDatabaseCredentialLocalAndEnabled(t *testing.T) {

@@ -23,8 +23,8 @@ func credentialTargetEnabled(s *domain.State, item domain.Entry) bool {
 // the audit log before sending any revealed value to the client.
 func ResourceCredentials(s *domain.State, current *Access, id string, input map[string]any, key []byte) (map[string]string, error) {
 	op, _ := input["operation"].(string)
-	if !current.owner {
-		return nil, resourceForbidden("仅超级管理员可访问资源凭据")
+	if op != "reveal" && !current.owner {
+		return nil, resourceForbidden("仅超级管理员可修改或清除凭据")
 	}
 	keyName, action := "credential_edit", ""
 	switch op {
@@ -51,9 +51,11 @@ func ResourceCredentials(s *domain.State, current *Access, id string, input map[
 	if isAIResource(item.Kind) {
 		action = strings.Replace(action, "数据库", "应用", 1)
 	}
-	verify, _ := input["currentPassword"].(string)
-	if verify == "" || jsStringLength(verify) > 128 || !security.CheckPassword(verify, current.user.PasswordDigest) {
-		return nil, resourceForbidden("当前后台登录密码错误")
+	if op != "reveal" {
+		verify, _ := input["currentPassword"].(string)
+		if verify == "" || jsStringLength(verify) > 128 || !security.CheckPassword(verify, current.user.PasswordDigest) {
+			return nil, resourceForbidden("当前后台登录密码错误")
+		}
 	}
 	if op != "save" && item.CredentialCiphertext == "" {
 		return nil, invalidResource("此资源尚未保存凭据")

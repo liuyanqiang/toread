@@ -97,6 +97,9 @@ func containsPermissions(keys map[string]bool, required []string) bool {
 	return true
 }
 
+// Credential permissions follow administrator roles, never free-form grants.
+const GeneralAdminCode = "general_admin"
+
 func credentialPermission(key string) bool {
 	return key == "entries.credential_view" || key == "entries.credential_edit"
 }
@@ -104,12 +107,16 @@ func credentialPermission(key string) bool {
 func AccessFor(s *domain.State, user domain.Admin) *Access {
 	result := &Access{user: user, keys: make(map[string]bool)}
 	assigned := make(map[string]bool)
+	var generalAdmin bool
 	for _, role := range s.Roles {
 		if role.Status != "enabled" || !slices.Contains(user.RoleIDs, role.ID) {
 			continue
 		}
 		if role.ID == domain.OwnerRole {
 			result.owner = true
+		}
+		if role.Code == GeneralAdminCode {
+			generalAdmin = true
 		}
 		for _, key := range role.PermissionKeys {
 			assigned[key] = true
@@ -120,7 +127,11 @@ func AccessFor(s *domain.State, user domain.Admin) *Access {
 		if entry.module.Status != "enabled" || (entry.menu != nil && !activeMenu(entry.menu, byID)) {
 			continue
 		}
-		if result.owner || !credentialPermission(key) && assigned[key] && containsPermissions(assigned, entry.requires) {
+		granted := assigned[key]
+		if credentialPermission(key) {
+			granted = generalAdmin && key == "entries.credential_view"
+		}
+		if result.owner || granted && containsPermissions(assigned, entry.requires) {
 			result.keys[key] = true
 		}
 	}
@@ -197,7 +208,8 @@ func SessionView(s *domain.State, a *Access) any {
 }
 
 func canManageRole(a *Access, item domain.Role) bool {
-	return !item.System && (a.owner || containsPermissions(a.keys, item.PermissionKeys))
+	// The implicit credential access is not in PermissionKeys.
+	return !item.System && (a.owner || item.Code != GeneralAdminCode && containsPermissions(a.keys, item.PermissionKeys))
 }
 
 func canManageAdmin(s *domain.State, a *Access, item domain.Admin) bool {

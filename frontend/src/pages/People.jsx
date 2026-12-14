@@ -185,6 +185,8 @@ function AdminDialog({ dialog, onClose, roles, can, mutate, currentUserId }) {
   const assigning = kind === 'assign';
   const canSetPassword = creating || row?.id !== currentUserId;
   const currentIds = row?.roleIds ?? [];
+  const selectedIds = Form.useWatch('roleIds', form) ?? currentIds;
+  const grantsAdmin = roles.some(role => role.code === 'general_admin' && selectedIds.includes(role.id));
   const roleOptions = roles
     .filter((role) => currentIds.includes(role.id) || (role.assignable !== false && !role.system && role.status === 'enabled'))
     .map((role) => ({ value: role.id, label: role.status === 'disabled' ? `${role.name}（已停用）` : role.name }));
@@ -250,7 +252,9 @@ function AdminDialog({ dialog, onClose, roles, can, mutate, currentUserId }) {
           </>
         )}
         {(assigning || (creating && can('admins.assign'))) && (
-          <Form.Item name="roleIds" label="角色" extra="多个角色的权限合并生效，停用角色不授予权限。">
+          <Form.Item name="roleIds" label="角色" extra={grantsAdmin
+            ? '分配管理员角色后，拥有项目资源查看权限的账号可直接查看密码和密钥。'
+            : '多个角色的权限合并生效，停用角色不授予权限。'}>
             <Select
               mode="multiple"
               allowClear
@@ -560,6 +564,9 @@ function PermissionDrawer({ role, options, canGrant, onClose, mutate }) {
         <strong>{role.name}</strong><code className="code-text">{role.code}</code>
       </div>
       <p className="people-permission-tip">勾选操作会自动选中所属菜单和模块。取消菜单会移除其操作权限，取消模块会清空整组。</p>
+      {role.code === 'general_admin' && (
+        <p className="people-permission-tip">管理员可直接查看有权访问的项目资源凭据。仅超级管理员可修改或清除凭据。</p>
+      )}
       <Input allowClear prefix={<SearchOutlined />} className="people-permission-search"
         value={search} onChange={event => setSearch(event.target.value)}
         placeholder="搜索模块、菜单、操作或权限标识" aria-label="搜索权限" />
