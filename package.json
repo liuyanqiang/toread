@@ -1,5 +1,5 @@
 {
-  "name": "admin-console",
+  "name": "toread",
   "version": "0.2.0",
   "private": true,
   "type": "module",
@@ -7,8 +7,8 @@
     "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
-    "dev": "concurrently -k -n API,WEB \"npm run api\" \"vite\"",
-    "api": "GOTELEMETRY=off go run ./backend",
+    "dev": "node scripts/dev.mjs",
+    "api": "GOTELEMETRY=off go run ./api/cmd/toread -env \"${ENV-test}\"",
     "build": "vite build",
     "preview": "concurrently -k -n API,WEB \"npm run api\" \"vite preview\""
   },

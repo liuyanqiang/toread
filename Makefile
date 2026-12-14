@@ -3,85 +3,89 @@
 GOARCH ?= amd64
 export GOTELEMETRY := off
 
-.PHONY: help install db-init dev preview build build-frontend build-backend package package-frontend package-backend
+ENV ?= test
+ifneq ($(value ENV),test)
+ifneq ($(value ENV),prod)
+$(error ENV 仅支持 test 或 prod)
+endif
+endif
+
+.PHONY: help install db-init dev preview check test build prod build-frontend build-api test-api prod-api
+.PHONY: build-backend package package-frontend package-api package-backend
 
 help:
 	@printf '%s\n' \
 		'make install           安装前端依赖并下载 Go 模块' \
-		'make db-init           初始化 MySQL 表和管理员账号' \
-		'make dev               启动前端和 Go API' \
-		'make preview           构建并预览前端发布产物' \
-		'make build             构建前端和本机 Go 后端' \
-		'make build-frontend    构建到 frontend/dist/' \
-		'make build-backend     构建本机二进制 build/admin-console' \
-		'make package           生成前端和后端发布包' \
-		'make package-frontend  生成前端发布包' \
-		'make package-backend   生成 Linux 后端包，GOARCH 默认 amd64，可设为 arm64'
+		'make db-init           初始化 MySQL 表和管理员账号，默认 ENV=test' \
+		'make dev               启动本地开发服务，只读 configs/test.yml' \
+		'make preview           构建并预览前端发布产物，默认 ENV=test' \
+		'                       db-init 和 preview 可用 ENV=prod 显式选择生产配置' \
+		'make check             运行自动化测试' \
+		'make build             编译本机版本到 build/，只复制 test.yml' \
+		'make test              编译 Linux 测试版到 build/，只复制 test.yml' \
+		'make prod              编译 Linux 生产版到 build/，只复制 prod.yml' \
+		'                       test 和 prod 默认 amd64，可指定 GOARCH=arm64' \
+		'make build-frontend    只构建前端到 build/frontend/' \
+		'make build-api         编译本机后端并复制 test.yml' \
+		'make test-api          编译 Linux 测试后端并复制 test.yml' \
+		'make prod-api          编译 Linux 后端并复制 prod.yml'
 
 install:
 	npm ci --include=dev --no-audit --no-fund
 	go mod download
 
 db-init:
-	go run ./backend -init-db
+	go run ./api/cmd/toread -env "$(ENV)" -init-db
 
-dev:
-	npm run dev
+dev: $(filter build,$(MAKECMDGOALS))
+	ENV=test npm run dev
 
 preview: build-frontend
-	npm run preview
+	ENV="$(ENV)" npm run preview
 
-build: build-frontend build-backend
+check:
+	go test ./api/...
+
+build: build-api build-frontend
+
+test: test-api build-frontend
+
+prod: prod-api build-frontend
 
 build-frontend:
-	npm run build
+	NODE_ENV=production npm run build
 
-build-backend:
+test-api prod-api: export TOREAD_GOARCH = $(GOARCH)
+build-api test-api prod-api:
 	@set -eu; \
-		mkdir -p build; \
-		temporary=$$(mktemp build/.admin-console.XXXXXX); \
-		trap 'rm -f "$$temporary"' 0; \
+		profile=test; \
+		if [ "$@" = build-api ]; then \
+			os=$$(go env GOHOSTOS); arch=$$(go env GOHOSTARCH); \
+		else \
+			if [ "$@" = prod-api ]; then profile=prod; fi; \
+			os=linux; arch="$$TOREAD_GOARCH"; \
+			case "$$arch" in amd64|arm64) ;; *) printf '%s\n' 'GOARCH 仅支持 amd64 或 arm64' >&2; exit 1 ;; esac; \
+		fi; \
+		config="configs/$$profile.yml"; \
+		if [ ! -f "$$config" ]; then \
+			printf '缺少 %s，请从 configs/%s.example.yml 创建并填写配置。\n' "$$config" "$$profile" >&2; exit 1; \
+		fi; \
+		mkdir -p build/configs; \
+		chmod 0700 build/configs; \
+		stage=$$(mktemp -d build/.api.XXXXXX); \
+		trap 'for f in "$$stage/toread" "$$stage/config.yml"; do if [ -f "$$f" ]; then unlink "$$f"; fi; done; rmdir "$$stage"' 0; \
 		trap 'exit 1' 1 2 3 15; \
-		host_os=$$(go env GOHOSTOS); \
-		host_arch=$$(go env GOHOSTARCH); \
-		CGO_ENABLED=0 GOOS="$$host_os" GOARCH="$$host_arch" go build -trimpath -buildvcs=false -o "$$temporary" ./backend; \
-		chmod 755 "$$temporary"; \
-		mv -f "$$temporary" build/admin-console
+		install -m 0600 "$$config" "$$stage/config.yml"; \
+		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -buildvcs=false -o "$$stage/toread" ./api/cmd/toread; \
+		for f in build/configs/test.yml build/configs/prod.yml build/configs/*.example.yml; do \
+			if [ "$$f" != "build/$$config" ] && [ -f "$$f" ]; then unlink "$$f"; fi; \
+		done; \
+		mv -f "$$stage/config.yml" "build/$$config"; \
+		mv -f "$$stage/toread" build/toread; \
+		printf '已生成 build/toread (%s/%s) 和 build/%s\n' "$$os" "$$arch" "$$config"
 
-package: package-frontend package-backend
-
-release:
-	mkdir -p "$@"
-
-package-frontend: | release
-	@set -eu; \
-		version=$$(node -p 'require("./package.json").version'); \
-		case "$$version" in ''|*[!0-9A-Za-z.+-]*) printf '%s\n' 'package.json 的版本号无效' >&2; exit 1 ;; esac; \
-		archive="release/admin-console-frontend-$$version.tar.gz"; \
-		staging=$$(mktemp -d "$$PWD/release/.frontend.XXXXXX"); \
-		trap 'rm -rf "$$staging"' 0; \
-		trap 'exit 1' 1 2 3 15; \
-		npm run build -- --outDir "$$staging/dist" --emptyOutDir; \
-		COPYFILE_DISABLE=1 tar -czf "$$staging/frontend.tar.gz" -C "$$staging/dist" index.html assets; \
-		chmod 644 "$$staging/frontend.tar.gz"; \
-		mv -f "$$staging/frontend.tar.gz" "$$archive"; \
-		printf '已生成 %s\n' "$$archive"
-
-package-backend: export ADMIN_RELEASE_GOARCH = $(GOARCH)
-package-backend: | release
-	@set -eu; \
-		arch="$$ADMIN_RELEASE_GOARCH"; \
-		case "$$arch" in amd64|arm64) ;; *) printf '%s\n' 'GOARCH 必须为 amd64 或 arm64' >&2; exit 1 ;; esac; \
-		version=$$(node -p 'require("./package.json").version'); \
-		case "$$version" in ''|*[!0-9A-Za-z.+-]*) printf '%s\n' 'package.json 的版本号无效' >&2; exit 1 ;; esac; \
-		archive="release/admin-console-backend-$$version-linux-$$arch.tar.gz"; \
-		staging=$$(mktemp -d "$$PWD/release/.backend.XXXXXX"); \
-		trap 'rm -rf "$$staging"' 0; \
-		trap 'exit 1' 1 2 3 15; \
-		CGO_ENABLED=0 GOOS=linux GOARCH="$$arch" go build -trimpath -buildvcs=false -o "$$staging/admin-console" ./backend; \
-		chmod 755 "$$staging/admin-console"; \
-		COPYFILE_DISABLE=1 tar -czf "$$staging/backend.tar.gz" -C "$$staging" admin-console -C "$$PWD" \
-			database/schema.sql database/migrations database/README.md deploy/nginx.conf deploy/admin-console.service DEPLOYMENT.md; \
-		chmod 644 "$$staging/backend.tar.gz"; \
-		mv -f "$$staging/backend.tar.gz" "$$archive"; \
-		printf '已生成 %s\n' "$$archive"
+# 兼容旧命令，统一输出到 build/。
+build-backend: build-api
+package: prod
+package-frontend: build-frontend
+package-api package-backend: prod-api

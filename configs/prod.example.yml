@@ -1,0 +1,14 @@
+environment: prod
+
+mysql:
+  # 生产环境必须明确指定 host 或 socket，套接字优先。
+  host: ""
+  port: 3306
+  socket: ""
+  database: ""
+  user: ""
+  password: ""
+
+credentials:
+  # 已有数据库必须沿用原密钥。请勿将实际密钥填入模板。
+  key: ""

@@ -1,0 +1,13 @@
+environment: test
+
+mysql:
+  host: "127.0.0.1"
+  port: 3306
+  socket: ""  # 填写本机 Unix 套接字后优先使用它
+  database: "toread"
+  user: "toread_app"
+  password: ""
+
+credentials:
+  # 32 字节随机密钥的标准 Base64 编码。留空时禁用凭据操作。
+  key: ""

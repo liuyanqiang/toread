@@ -1,0 +1,19 @@
+[Unit]
+Description=Toread API
+Wants=network-online.target
+After=network-online.target mysql.service mysqld.service
+
+[Service]
+Type=simple
+User=toread
+Group=toread
+WorkingDirectory=/opt/toread/api/current
+Environment=PORT=4010
+ExecStart=/opt/toread/api/current/toread -env prod -config-dir /etc/toread/configs
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

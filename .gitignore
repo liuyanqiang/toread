@@ -1,9 +1,13 @@
 node_modules/
+.idea/
 frontend/dist/
-backend/.data/
+api/.data/
+configs/*
+!configs/test.example.yml
+!configs/prod.example.yml
+*.key
 .env
 .env.*
 !.env.example
 build/
-release/
 .DS_Store

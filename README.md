@@ -1,20 +1,20 @@
 # 探路后台管理系统
 
-用项目、服务和环境组织代码仓库、平台入口、K8s 应用、监控、数据库、工单、文档和对接人。前端使用 React、Vite 和 Ant Design 5，后端使用 Go。开发、预览和部署均使用 MySQL 8。后续规划见[开发者工作台规划](ROADMAP.md)。
+用项目、服务和环境组织代码仓库、平台入口、K8s 应用、监控、数据库、工单、文档和对接人。前端使用 React、Vite 和 Ant Design 5，后端使用 Go 和 Gin。开发、预览和部署均使用 MySQL 8。后续规划见[开发者工作台规划](ROADMAP.md)。
 
 ## 首次启动
 
 准备 Go 1.24+、Node.js 20.19+（20.x）或 22.12+、npm、GNU Make 和 MySQL 8.0.16+。先创建一个独立的空数据库，使用 `utf8mb4` 字符集。数据库账号需要对该库有建表、创建外键和读写权限。
 
-在项目根目录安装依赖并准备配置文件。
+在项目根目录安装依赖，为测试环境准备本机配置。以下命令保留已有配置。
 
 ```bash
 make install
-test -e backend/.env.local || install -m 0600 backend/.env.example backend/.env.local
-chmod 0600 backend/.env.local
+test -e configs/test.yml || install -m 0600 configs/test.example.yml configs/test.yml
+chmod 0600 configs/test.yml
 ```
 
-编辑 `backend/.env.local`，填写 `MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD` 和主机、端口或套接字。该文件只保存在本机，Git 已忽略。也可以用 `export ADMIN_DB_CONFIG=/绝对路径/mysql.env` 指定其他配置文件。字段和权限见[数据库说明](database/README.md)。
+编辑 `configs/test.yml`，保留 `environment: test`，在 `mysql` 下填写测试库连接信息，使用空格缩进。密码和密钥用引号包裹。已有本地部署请先备份旧配置，按[数据库说明](database/README.md#连接配置)将原数据库参数和密钥迁入对应环境的 YAML 文件，跳过新库初始化。
 
 首次初始化时，在终端输入为后台账号 `admin` 设置的独立密码。以下命令通过 Bash 隐藏输入，仅在初始化子进程中设置 `ADMIN_INITIAL_PASSWORD`。
 
@@ -29,9 +29,22 @@ bash -c '
 '
 ```
 
-`make db-init` 执行 `go run ./backend -init-db`，创建表、唯一的初始账号 `admin`、超级管理员角色、内置模块、菜单、权限和必要的字典。项目、服务、资源和操作日志初始为空。重复初始化不会重置账号或密码。程序不导入旧 JSON，也不会在数据库不可用时回退到文件存储。已有 MySQL 库请先备份，再按[升级说明](DEPLOYMENT.md#升级已有项目资源表)依次执行尚未应用的 001 至 006 迁移。重复初始化无法替代这些迁移。
+`make db-init` 默认执行 `go run ./api/cmd/toread -env test -init-db`，创建表、唯一的初始账号 `admin`、超级管理员角色、内置模块、菜单、权限和必要的字典。项目、服务、资源和操作日志初始为空。重复初始化不会重置账号或密码。程序不导入旧 JSON，也不会在数据库不可用时回退到文件存储。已有 MySQL 库请先备份，再按[升级说明](DEPLOYMENT.md#升级已有项目资源表)依次执行尚未应用的 001 至 006 迁移。重复初始化无法替代这些迁移。
 
 初始化成功后执行 `make dev`。打开[本地管理后台](http://127.0.0.1:5173/)，用 `admin` 和刚设置的密码登录，默认进入项目列表。请在侧栏底部的账号菜单中选择「修改密码」，设置 8 至 128 个字符的新密码，再重新登录。后续启动直接运行 `make dev`。
+
+## 测试与生产配置
+
+| 运行环境 | 模板 | 实际配置 | 文件内的环境标识 |
+| --- | --- | --- | --- |
+| 测试（默认） | `configs/test.example.yml` | `configs/test.yml` | `environment: test` |
+| 生产 | `configs/prod.example.yml` | `configs/prod.yml` | `environment: prod` |
+
+`make dev` 固定从源码目录的 `configs/test.yml` 启动，不修改 `build/`。`make preview` 和 `make db-init` 默认使用测试库，显式传入 `ENV=prod` 才会读写生产库。YAML 中的 `environment` 必须与所选环境一致。
+
+首次构建生产版本前，在源码根目录执行 `test -e configs/prod.yml || install -m 0600 configs/prod.example.yml configs/prod.yml`。填写生产库和账号，明确指定 `mysql.host` 或 `mysql.socket`。有历史密文时务必保留生产库原有的 `credentials.key`。两套实际配置都由 Git 忽略。
+
+从根目录单独启动 API 可运行 `go run ./api/cmd/toread -env test -config-dir configs`。`-env` 可选 `test` 或 `prod`，`-config-dir` 指向包含配置文件的目录。页面里「通用、测试、生产」是资源分类，切换它们不会改变 API 连接的数据库。
 
 ## 从项目查找资源
 
@@ -54,21 +67,9 @@ bash -c '
 
 只有超级管理员可通过本机地址管理凭据。在[本机项目资源](http://127.0.0.1:5173/entries)打开资源详情，选择「设置凭据」。项目、资源及所属服务都须启用。保存、查看和清除时都要输入**当前后台登录密码**，成功操作写入审计日志。远端部署使用[部署指南](DEPLOYMENT.md#通过本机地址管理凭据)中的 SSH 本地转发。
 
-首次使用凭据功能前，为后端运行账号生成独立的加密密钥。开发默认路径为 `~/.config/toread/credential.key`。使用其他路径时，在启动服务前设置 `ADMIN_CREDENTIAL_KEY_FILE` 为绝对路径。以下命令只适用于尚未保存凭据的新安装，已有密钥时会中止。恢复旧库时请取回与该库匹配的密钥。
+在所选环境的 YAML 文件中，将 32 字节随机密钥的单行标准 Base64 编码填入 `credentials` 下的 `key: ""` 引号内，保留末尾的 `=`。后端只从配置文件读取密钥。配置文件权限设为 `0600` 或 `0400`，修改后重启后端。留空仍可启动，凭据操作会返回 `503`。
 
-```bash
-bash -ec '
-  umask 077
-  set -C
-  key=${ADMIN_CREDENTIAL_KEY_FILE:-"$HOME/.config/toread/credential.key"}
-  mkdir -p "$(dirname "$key")"
-  [[ ! -e "$key" && ! -L "$key" ]] || { echo "密钥文件已存在，未覆盖" >&2; exit 1; }
-  openssl rand -base64 32 > "$key"
-  chmod 0400 "$key"
-'
-```
-
-密钥文件须为普通文件，权限为 `0400` 或 `0600`。请将其单独备份到受保护的位置，勿放入项目、数据库备份或发布包。密钥丢失后无法解密已有凭据。后端在操作凭据时读取此文件，启动和普通资源查询不依赖该文件。
+**已有加密数据时必须沿用原密钥。** 将旧配置中的 `CREDENTIAL_KEY` 原值或原密钥文件中的单行内容填入 `credentials.key`。新库可按[部署指南](DEPLOYMENT.md#配置资源凭据密钥)生成一次。请将后端配置加密备份，与数据库备份分开保管。丢失密钥后将无法解密已有凭据。
 
 | 资源 | 凭据窗口中的填写方式 |
 | --- | --- |
@@ -99,9 +100,19 @@ bash -ec '
 
 登录日志默认仅超级管理员可见。普通角色可在「角色管理 → 配置权限 → 系统治理」单独授权，查看占位页不会获得操作日志权限。具体范围见[治理规划](ROADMAP.md#系统治理规划)。
 
+## 代码目录
+
+[Go 服务结构与请求流程](api/README.md)介绍了各包的职责和测试方法。程序入口在 `api/cmd/toread/`。`api/internal/` 下的 `config` 读取配置，`domain` 定义业务模型，`security` 处理密码与加密，`repository/mysql` 负责持久化，`service` 实现业务规则，`httpapi` 注册 Gin 路由和鉴权中间件。前端位于 `frontend/`，配置模板位于根目录 `configs/`，建表及迁移脚本位于 `database/`，部署模板位于 `deploy/`。
+
 ## 运行和发布
 
-- `make dev` 启动前端和 API。API 默认监听 `127.0.0.1:4010`，可通过 `PORT` 调整，Vite 代理 `/api`。服务重启后需要重新登录。
+- `make dev` 启动本地开发服务器和 Go API。API 默认监听 `127.0.0.1:4010`，Vite 默认使用 `5173` 端口并代理 `/api`。本项目已运行时，重复执行会显示可用地址并成功退出。其他程序占用端口时会报错，可用 `make dev PORT=4011 WEB_PORT=5174` 另选端口。服务重启后需要重新登录。
 - `make preview` 构建前端并启动[预览页面](http://127.0.0.1:4173/)和 API。预览会读写配置指定的数据库。
-- `make build` 生成 `frontend/dist/` 和本机可执行文件 `build/admin-console`。在项目根目录运行 `./build/admin-console` 可单独启动 API。
-- `make package` 在 `release/` 生成前端静态包和 Linux amd64 后端包。ARM64 目标机使用 `make package GOARCH=arm64`。安装、备份、升级及回滚见[部署指南](DEPLOYMENT.md)。
+- `make check` 运行 Go 自动化测试（`go test ./api/...`）。
+- `make build` 按本机系统和架构编译，只复制 `configs/test.yml`。进入 `build/` 后运行 `./toread -env test` 可单独启动 API。
+- `make test` 编译测试环境的 Linux amd64 版本，仅将测试配置复制到 `build/configs/test.yml`。ARM64 服务器使用 `make test GOARCH=arm64`。
+- `make prod` 编译生产环境的 Linux amd64 版本，仅将生产配置复制到 `build/configs/prod.yml`。ARM64 服务器使用 `make prod GOARCH=arm64`。`make package` 与 `make prod` 等效。在目标机的 `build/` 中运行 `./toread -env prod` 可单独启动生产 API。
+
+每次完整构建都会替换上次产物。`build/` 下仅有 `toread`、`frontend/` 和 `configs/`，配置原样复制，权限为 `0600`。单独构建前端用 `make build-frontend`，单独编译本机 API 用 `make build-api`。
+
+**`build/` 含真实配置，可能包含生产密码和密钥。** 传输前核对目标环境，仅向受信任的主机传送。禁止公开整个目录，Nginx 只提供 `frontend/`。首次部署、升级和按需准备数据库脚本及服务模板的步骤见[部署指南](DEPLOYMENT.md)。

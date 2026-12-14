@@ -1,27 +1,46 @@
 # MySQL 数据库
 
-运行环境使用 MySQL 8.0.16+、InnoDB 和 `utf8mb4`。将应用部署至独立数据库。开发、预览、生产各自使用独立的数据库和账号，避免互相写入。
+运行环境使用 MySQL 8.0.16+、InnoDB 和 `utf8mb4`。将应用部署至独立数据库。测试和生产分别使用独立的数据库、账号和密钥。开发和预览默认使用测试库。
 
 ## 连接配置
 
-后端读取 `ADMIN_DB_CONFIG` 指定的文件，默认从工作目录读取 `backend/.env.local`。每行使用 `键=值`，直接填写原值，省略引号和 `export`。空行和以 `#` 开头的行会被忽略。文件权限设为 `0600`，归运行后端的账号所有。连接配置只供后端读取，不要放入前端目录或提交到 Git。
+Go 按 `-env test`（默认）或 `-env prod` 读取 `-config-dir` 目录中的 `test.yml` 或 `prod.yml`。默认目录为工作目录下的 `configs/`。首次使用时，在源码根目录从 `configs/test.example.yml` 或 `configs/prod.example.yml` 创建对应的实际配置并填写参数。`make build` 和 `make test` 都只复制测试配置，`make prod` 只复制生产配置。首次部署时将 `build/configs/prod.yml` 安装到 `/etc/toread/configs/prod.yml`，升级时保留原服务器配置。配置文件由运行后端的账号持有，权限设为 `0600` 或 `0400`。请勿放入前端目录或提交到 Git。
 
-| 键 | 用途 |
-| --- | --- |
-| `MYSQL_DATABASE` | 已创建的数据库名，必填 |
-| `MYSQL_USER`、`MYSQL_PASSWORD` | 数据库用户名和密码，用户名必填 |
-| `MYSQL_HOST`、`MYSQL_PORT` | 默认 `127.0.0.1`、`3306` |
-| `MYSQL_SOCKET` | 可选，指定本机 Unix 套接字路径时优先使用该路径 |
+以下示例使用测试库。每个文件仅允许一份 YAML 文档，使用空格缩进。字段重复、名称未知或环境不匹配都会导致启动失败。密码和密钥用引号包裹。单引号内的单引号写成两个连续的单引号，双引号内的反斜杠需写成 `\\`。
+
+```yaml
+environment: test
+mysql:
+  host: "127.0.0.1"
+  port: 3306
+  socket: ""
+  database: "toread"
+  user: "toread_app"
+  password: ""
+credentials:
+  key: ""
+```
+
+表中的点号表示父子层级。升级前请单独加密备份旧配置，再将旧 `.env` 中各项原值填入对应的 YAML 模板。旧文件仅供回滚使用，改扩展名无法转换格式。
+
+| YAML 字段 | 旧配置项 | 用途 |
+| --- | --- | --- |
+| `environment` | `ENVIRONMENT` | 必填，须与所选环境 `test` 或 `prod` 一致。 |
+| `mysql.database` | `MYSQL_DATABASE` | 已创建的数据库名，必填。 |
+| `mysql.user`、`mysql.password` | `MYSQL_USER`、`MYSQL_PASSWORD` | 用户名和密码，用户名必填。 |
+| `mysql.host`、`mysql.port` | `MYSQL_HOST`、`MYSQL_PORT` | 测试默认 `127.0.0.1`。生产必须指定主机或套接字。端口默认 `3306`，范围为 1 到 65535。 |
+| `mysql.socket` | `MYSQL_SOCKET` | 可选，指定本机 Unix 套接字路径时优先使用该路径。 |
+| `credentials.key` | `CREDENTIAL_KEY` | 32 字节随机密钥的单行标准 Base64 编码。务必保留末尾的 `=`。已有密文请沿用对应的原值。留空时可启动，凭据接口返回 `503`。 |
 
 ## 初始化和升级
 
 1. 创建空库。初始化账号需要库内的 `CREATE`、`REFERENCES` 和读写权限，日常运行只需 `SELECT`、`INSERT`、`UPDATE`、`DELETE`。
-2. 首次初始化时仅向初始化进程提供环境变量 `ADMIN_INITIAL_PASSWORD`。在源码根目录运行 `make db-init`，或在发布包目录运行 `./admin-console -init-db -schema ./database/schema.sql`。安全输入步骤见[部署指南](../DEPLOYMENT.md)。
+2. 首次初始化时仅向初始化进程提供环境变量 `ADMIN_INITIAL_PASSWORD`。在源码根目录用 `make db-init` 初始化测试库，`make db-init ENV=prod` 初始化生产库。也可以在服务器上用 `-init-db -schema` 初始化新库。此时请从同版源码另取 `database/schema.sql`，按[部署指南](../DEPLOYMENT.md#首次初始化和启动)执行。只需选择一种方式。
 3. 初始化命令执行 `schema.sql`，随后在同一事务中写入 `admin`、超级管理员角色、系统菜单和权限、必要字典以及 `admin_store` 中的版本记录。项目、服务、资源和审计表初始为空。单独执行建表脚本无法创建登录账号。
 
 已初始化的库重复执行命令会保留现有账号、密码和业务数据。若已存在业务记录却缺少初始化标记，程序会停止初始化，请先核对连接目标及备份。不要手工补标记或清空表。MySQL 的建表语句会单独提交，`CREATE TABLE IF NOT EXISTS` 不会升级已存在的表结构。旧版 JSON 和旧版数字主键表结构不能直接使用，程序不会导入旧 JSON。升级前先备份数据库并核对版本兼容性。
 
-已有 `admin_project_entry` 的 MySQL 库应在停止写入和完成备份后，按下表顺序执行迁移，再启动新 API。使用具备 `ALTER` 及相应读写权限的迁移账号。新库用本版初始化命令即已包含这些变更。详见[部署指南](../DEPLOYMENT.md#升级已有项目资源表)。
+`build/` 不含 SQL 文件。升级已有 `admin_project_entry` 的 MySQL 库时，按需从同版源码取 `database/migrations/`。停止写入并完成备份后，按下表顺序执行尚未应用的迁移，再启动新 API。使用具备 `ALTER` 及相应读写权限的迁移账号。新库用本版初始化命令即已包含这些变更。详见[部署指南](../DEPLOYMENT.md#升级已有项目资源表)。
 
 | 顺序 | 变更 |
 | --- | --- |
@@ -32,7 +51,7 @@
 | [005](migrations/005_governance_menus.sql) | 补齐早期系统治理预览菜单及各自的查看权限。保留操作日志和普通角色原有授权。跳过标识、路径、同级名称或权限编码冲突的菜单。 |
 | [006](migrations/006_trim_governance.sql) | 保留操作日志和登录日志。仅撤下 005 引入且未自定义、未授权、无子菜单和额外操作的四个占位菜单。 |
 
-环境字典只需保留通用、测试和生产。若迁移后还有旧环境，请先逐项核对资源归属并在后台改到实际环境，再停用或删除不需要的选项。脚本不会自动改动资源的环境。
+资源环境字典只需保留通用、测试和生产。该字典不参与 API 启动环境选择。若迁移后还有旧环境，请先逐项核对资源归属并在后台改到实际环境，再停用或删除不需要的选项。脚本不会自动改动资源的环境。
 
 ## 数据关系和约束
 
@@ -51,4 +70,4 @@
 
 凭据接口为 `POST /api/entries/{id}/credentials`。超级管理员需从本机访问、具备资源读取权限并验证当前登录密码。查看对应 `entries.credential_view`，保存和清除对应 `entries.credential_edit`。普通角色无法通过分配这些操作获得凭据访问权。数据库连接配置文件、管理员登录密码和资源加密密钥各自独立。
 
-后端读取 `ADMIN_CREDENTIAL_KEY_FILE` 指定的普通文件，默认路径为运行账号的 `~/.config/toread/credential.key`。使用单行标准 Base64 编码的 32 字节随机密钥，权限为 `0400` 或 `0600`。密钥不可放进 MySQL、源码或发布包。恢复时需要数据库快照和对应的独立密钥备份。具体流程见[部署指南](../DEPLOYMENT.md#备份现有-mysql-版本)。
+后端启动时只从 YAML 配置文件读取 `credentials.key`。密钥非空时，编码、长度或配置文件权限有误会导致启动失败。修改配置后请重启后端。构建目录含真实配置，配置副本权限为 `0600`。请勿将密钥写进 MySQL、提交到 Git 或公开构建目录。恢复时需要数据库快照和包含原密钥的配置备份。具体流程见[部署指南](../DEPLOYMENT.md#单独备份和恢复后端配置)。
